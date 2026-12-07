@@ -96,41 +96,6 @@ npm install
 cp .env.example .env.local
 ```
 
-### Environment Variables
-
-Edit `.env.local` with your credentials:
-
-```env
-# Firebase Client Config (Pre-configured for Sandeep Jewellers)
-NEXT_PUBLIC_FIREBASE_API_KEY=AIzaSyBP8EPz4jNVBITC3o_5W-LTzvS3hTR1TcQ
-NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN=sandeep-jwellery.firebaseapp.com
-NEXT_PUBLIC_FIREBASE_PROJECT_ID=sandeep-jwellery
-NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET=sandeep-jwellery.firebasestorage.app
-NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=66459262527
-NEXT_PUBLIC_FIREBASE_APP_ID=1:66459262527:web:48b214ff523973c5d6e28a
-NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID=G-F0Z1F9RKY1
-
-# Firebase Admin (Server-side only - DO NOT commit to git)
-FIREBASE_ADMIN_PROJECT_ID=sandeep-jwellery
-FIREBASE_ADMIN_CLIENT_EMAIL=firebase-adminsdk-xxxxx@sandeep-jwellery.iam.gserviceaccount.com
-FIREBASE_ADMIN_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\nYOUR_PRIVATE_KEY\n-----END PRIVATE KEY-----\n"
-FIREBASE_ADMIN_STORAGE_BUCKET=sandeep-jwellery.firebasestorage.app
-
-# Google Drive Integration
-GOOGLE_DRIVE_CLIENT_ID=your_drive_client_id
-GOOGLE_DRIVE_CLIENT_SECRET=your_drive_client_secret
-GOOGLE_DRIVE_REFRESH_TOKEN=your_drive_refresh_token
-GOOGLE_DRIVE_FOLDER_ID=your_root_folder_id
-
-# Gold Rate API (Optional)
-GOLD_RATE_API_URL=https://api.example.com/gold-rates
-GOLD_RATE_API_KEY=your_gold_rate_api_key
-
-# App Config
-NEXT_PUBLIC_APP_URL=http://localhost:3000
-NEXT_PUBLIC_APP_NAME="Sandeep Jewellers ERP"
-```
-
 ### Firebase Setup (Quick Start)
 
 **Your Firebase project is already configured** (`sandeep-jwellery`). You just need to:
