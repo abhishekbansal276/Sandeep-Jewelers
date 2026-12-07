@@ -634,7 +634,7 @@ export default function InventoryPage() {
                           <select
                             value={filterCategory}
                             onChange={(e) => setFilterCategory(e.target.value)}
-                            className="input w-auto"
+                            className="input w-full sm:w-auto"
                           >
                             <option value="all">All Categories</option>
                             {CATEGORIES.map((c) => (
@@ -646,7 +646,7 @@ export default function InventoryPage() {
                           <select
                             value={filterMetal}
                             onChange={(e) => setFilterMetal(e.target.value)}
-                            className="input w-auto"
+                            className="input w-full sm:w-auto"
                           >
                             <option value="all">All Metals</option>
                             {METALS.map((m) => (
@@ -658,7 +658,7 @@ export default function InventoryPage() {
                           <select
                             value={filterPurity}
                             onChange={(e) => setFilterPurity(e.target.value)}
-                            className="input w-auto"
+                            className="input w-full sm:w-auto"
                           >
                             <option value="all">All Purities</option>
                             {PURITIES.map((p) => (
@@ -670,7 +670,7 @@ export default function InventoryPage() {
                           <select
                             value={filterStatus}
                             onChange={(e) => setFilterStatus(e.target.value)}
-                            className="input w-auto"
+                            className="input w-full sm:w-auto"
                           >
                             <option value="all">All Status</option>
                             {STATUSES.map((s) => (

@@ -2361,7 +2361,7 @@ export default function BillingPage() {
         </div>
 
         {/* Actions */}
-        <div className="flex flex-wrap gap-3 justify-end pt-4 border-t border-[var(--color-border)]">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2.5 sm:gap-3 sm:justify-end pt-4 border-t border-[var(--color-border)]">
           <button
             type="button"
             onClick={resetForm}
@@ -2402,7 +2402,7 @@ export default function BillingPage() {
             <button
               type="button"
               onClick={finalizeBill}
-              className="btn-primary"
+              className="btn-primary col-span-2 sm:col-span-1"
               disabled={isSubmitting || items.length === 0}
             >
               <CheckCircle className="w-4 h-4" />
@@ -2411,7 +2411,7 @@ export default function BillingPage() {
           ) : (
             <button
               type="submit"
-              className="btn-primary"
+              className="btn-primary col-span-2 sm:col-span-1"
               disabled={isSubmitting}
             >
               {isSubmitting ? (

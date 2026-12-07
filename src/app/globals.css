@@ -614,8 +614,27 @@
   .modal-body { padding: 1.5rem; display: flex; flex-direction: column; gap: 1rem; }
 
   .modal-footer {
-    display: flex; justify-content: flex-end; gap: 0.75rem;
+    display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.75rem;
     padding: 1.5rem; border-top: 1px solid var(--color-border-light);
+  }
+
+  @media (max-width: 639px) {
+    .card-header,
+    .card-footer {
+      padding: 0.875rem 1rem;
+    }
+    .card-body {
+      padding: 1rem;
+    }
+    .table th,
+    .table td {
+      padding: 0.625rem 0.75rem;
+    }
+    .modal-header,
+    .modal-body,
+    .modal-footer {
+      padding: 1rem;
+    }
   }
 
   /* Loading / Skeleton */

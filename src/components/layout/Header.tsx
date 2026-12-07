@@ -3,7 +3,7 @@
 
 import React, { useState, useRef, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { Bell, LogOut, User, Menu, ChevronDown, Building2 } from 'lucide-react';
+import { Bell, LogOut, User, Menu, ChevronDown, Building2, Search, X } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useConfirm } from '@/context/ConfirmContext';
 import { cx } from '@/utils/tailwind';
@@ -18,6 +18,7 @@ export function Header({ sidebarCollapsed = false, onMenuClick }: HeaderProps) {
   const { user, branches, branchId, logout } = useAuth();
   const { confirm } = useConfirm();
   const [showUserMenu, setShowUserMenu] = useState(false);
+  const [showMobileSearch, setShowMobileSearch] = useState(false);
   const [searchText, setSearchText] = useState('');
   const userMenuRef = useRef<HTMLDivElement>(null);
 
@@ -37,6 +38,7 @@ export function Header({ sidebarCollapsed = false, onMenuClick }: HeaderProps) {
 
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter' && searchText.trim()) {
+      setShowMobileSearch(false);
       router.push(`/customers?q=${encodeURIComponent(searchText.trim())}`);
     }
   };
@@ -104,6 +106,15 @@ export function Header({ sidebarCollapsed = false, onMenuClick }: HeaderProps) {
 
         {/* Right actions */}
         <div className="flex items-center gap-1 sm:gap-2 flex-shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowMobileSearch((prev) => !prev)}
+            className="lg:hidden p-2 rounded-lg text-[var(--color-charcoal-light)] hover:bg-[var(--color-warm-gray)] transition-colors"
+            aria-label={showMobileSearch ? 'Close search' : 'Open search'}
+          >
+            {showMobileSearch ? <X className="w-5 h-5" /> : <Search className="w-5 h-5" />}
+          </button>
+
           <button
             onClick={() => router.push('/dashboard')}
             className="relative p-2 rounded-lg text-[var(--color-charcoal-light)] hover:bg-[var(--color-warm-gray)] transition-colors"
@@ -184,6 +195,24 @@ export function Header({ sidebarCollapsed = false, onMenuClick }: HeaderProps) {
           </div>
         </div>
       </div>
+
+      {/* Mobile collapsible global search bar */}
+      {showMobileSearch && (
+        <div className="lg:hidden border-t border-[var(--color-border)] bg-white px-3 py-2.5 shadow-[var(--shadow-soft)]">
+          <div className="relative">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-charcoal-light)] pointer-events-none" />
+            <input
+              type="search"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              onKeyDown={handleSearchKeyDown}
+              placeholder="Search customers, products, bills..."
+              className="w-full pl-9 pr-3 py-2 rounded-lg border border-[var(--color-border)] bg-white text-[var(--color-charcoal)] placeholder-[var(--color-placeholder)] focus:outline-none focus:ring-2 focus:ring-[var(--color-antique-gold)] text-sm"
+              autoFocus
+            />
+          </div>
+        </div>
+      )}
     </header>
   );
 }

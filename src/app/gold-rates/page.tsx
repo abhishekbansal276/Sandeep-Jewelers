@@ -452,7 +452,7 @@ export default function GoldRatesPage() {
                         <select
                           value={filterMetal}
                           onChange={(e) => setFilterMetal(e.target.value as typeof filterMetal)}
-                          className="input w-auto"
+                          className="input w-full sm:w-auto"
                         >
                           <option value="all">All Metals</option>
                           <option value="gold">Gold</option>
@@ -461,7 +461,7 @@ export default function GoldRatesPage() {
                         <select
                           value={filterPurity}
                           onChange={(e) => setFilterPurity(e.target.value)}
-                          className="input w-auto"
+                          className="input w-full sm:w-auto"
                         >
                           <option value="all">All Purities</option>
                           {getPuritiesForMetal(filterMetal === 'all' ? 'gold' : filterMetal).map((p) => (
@@ -473,7 +473,7 @@ export default function GoldRatesPage() {
                         <select
                           value={filterSource}
                           onChange={(e) => setFilterSource(e.target.value as typeof filterSource)}
-                          className="input w-auto"
+                          className="input w-full sm:w-auto"
                         >
                           <option value="all">All Sources</option>
                           <option value="manual">Manual</option>
@@ -725,7 +725,7 @@ export default function GoldRatesPage() {
               </div>
 
               <div className="space-y-4">
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-sm font-medium text-[var(--color-charcoal)] mb-1">Metal *</label>
                     <select
@@ -771,7 +771,7 @@ export default function GoldRatesPage() {
                   {errors.rate && <p className="text-sm text-[var(--color-error)] mt-1">{errors.rate.message}</p>}
                 </div>
 
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-sm font-medium text-[var(--color-charcoal)] mb-1">Unit</label>
                     <select {...register('unit')} className="input">

@@ -226,7 +226,7 @@ export default function LoginPage() {
         </div>
 
         {/* Features */}
-        <div className="mt-8 grid grid-cols-3 gap-3 text-center">
+        <div className="mt-8 grid grid-cols-1 sm:grid-cols-3 gap-3 text-center">
           <div className="bg-white rounded-lg border border-[var(--color-border)] shadow-[var(--shadow-soft)] p-4">
             <Shield className="w-6 h-6 text-[var(--color-antique-gold)] mx-auto mb-2" />
             <p className="text-sm font-medium text-[var(--color-charcoal)]">Secure</p>

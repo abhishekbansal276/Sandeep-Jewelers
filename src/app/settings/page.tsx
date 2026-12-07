@@ -472,7 +472,7 @@ export default function SettingsPage() {
                           <h3 className="font-semibold text-[var(--color-charcoal)]">{item.category}</h3>
                           <p className="text-sm text-[var(--color-charcoal-light)]">HSN: {item.hsn}</p>
                         </div>
-                        <div className="grid grid-cols-3 gap-4">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                           <div>
                             <label className="label">CGST (%)</label>
                             <input

@@ -315,7 +315,7 @@ export default function PaymentsPage() {
                 <select
                   value={filterType}
                   onChange={(e) => setFilterType(e.target.value)}
-                  className="input w-auto lg:w-40"
+                  className="input w-full sm:w-auto lg:w-40"
                 >
                   {TRANSACTION_TYPES.map((t) => (
                     <option key={t.value} value={t.value}>
@@ -326,7 +326,7 @@ export default function PaymentsPage() {
                 <select
                   value={filterMethod}
                   onChange={(e) => setFilterMethod(e.target.value)}
-                  className="input w-auto lg:w-36"
+                  className="input w-full sm:w-auto lg:w-36"
                 >
                   {PAYMENT_METHODS.map((m) => (
                     <option key={m.value} value={m.value}>
@@ -337,7 +337,7 @@ export default function PaymentsPage() {
                 <select
                   value={filterBranch}
                   onChange={(e) => setFilterBranch(e.target.value)}
-                  className="input w-auto lg:w-44"
+                  className="input w-full sm:w-auto lg:w-44"
                 >
                   <option value="all">All Branches</option>
                   {branches.map((b) => (
@@ -346,19 +346,19 @@ export default function PaymentsPage() {
                     </option>
                   ))}
                 </select>
-                <div className="flex flex-wrap items-center gap-1">
+                <div className="flex flex-wrap items-center gap-1 w-full sm:w-auto">
                   <input
                     type="date"
                     value={dateRange.from}
                     onChange={(e) => setDateRange((prev) => ({ ...prev, from: e.target.value }))}
-                    className="input w-auto"
+                    className="input w-full sm:w-auto"
                   />
                   <span className="text-[var(--color-charcoal-light)]">to</span>
                   <input
                     type="date"
                     value={dateRange.to}
                     onChange={(e) => setDateRange((prev) => ({ ...prev, to: e.target.value }))}
-                    className="input w-auto"
+                    className="input w-full sm:w-auto"
                   />
                 </div>
               </div>

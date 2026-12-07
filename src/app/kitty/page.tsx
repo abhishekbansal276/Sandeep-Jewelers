@@ -1110,7 +1110,7 @@ export default function KittyPage() {
                   {schemeErrors.name && <p className="text-sm text-[var(--color-error)] mt-1">{String(schemeErrors.name.message || 'Name is required')}</p>}
                 </div>
 
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-sm font-medium text-[var(--color-charcoal)] mb-1">Duration (Months) *</label>
                     <input type="number" {...schemeRegister('durationMonths', { required: true, min: 1 })} className="input" />
@@ -1122,7 +1122,7 @@ export default function KittyPage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-sm font-medium text-[var(--color-charcoal)] mb-1">Frequency</label>
                     <select {...schemeRegister('installmentFrequency')} className="input">
@@ -1191,7 +1191,7 @@ export default function KittyPage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-sm font-medium text-[var(--color-charcoal)] mb-1">Start Date *</label>
                     <input type="date" {...schemeRegister('startDate', { required: true })} className="input" />

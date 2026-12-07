@@ -541,14 +541,14 @@ export default function UdhariPage() {
                             type="date"
                             value={dateRange.from}
                             onChange={(e) => setDateRange((prev) => ({ ...prev, from: e.target.value }))}
-                            className="input w-auto"
+                            className="input w-full sm:w-auto"
                           />
                           <span className="text-[var(--color-charcoal-light)]">to</span>
                           <input
                             type="date"
                             value={dateRange.to}
                             onChange={(e) => setDateRange((prev) => ({ ...prev, to: e.target.value }))}
-                            className="input w-auto"
+                            className="input w-full sm:w-auto"
                           />
                         </div>
                       </div>

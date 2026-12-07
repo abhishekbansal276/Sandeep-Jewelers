@@ -535,7 +535,7 @@ export default function GirviPage() {
                       className="input pl-10"
                     />
                   </div>
-                  <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value as typeof filterStatus)} className="input w-auto">
+                  <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value as typeof filterStatus)} className="input w-full sm:w-auto">
                     <option value="all">All Status</option>
                     <option value="active">Active</option>
                     <option value="partially_paid">Partially Paid</option>
@@ -649,8 +649,8 @@ export default function GirviPage() {
                     <input type="search" placeholder="Search repayments..." className="input pl-10" />
                   </div>
                   <div className="flex flex-wrap gap-2">
-                    <select className="input w-auto"><option value="all">All Types</option><option value="interest">Interest</option><option value="principal">Principal</option></select>
-                    <select className="input w-auto"><option value="all">All Methods</option><option value="cash">Cash</option><option value="upi">UPI</option><option value="bank_transfer">Bank Transfer</option></select>
+                    <select className="input w-full sm:w-auto"><option value="all">All Types</option><option value="interest">Interest</option><option value="principal">Principal</option></select>
+                    <select className="input w-full sm:w-auto"><option value="all">All Methods</option><option value="cash">Cash</option><option value="upi">UPI</option><option value="bank_transfer">Bank Transfer</option></select>
                   </div>
                 </div>
 
@@ -978,7 +978,7 @@ export default function GirviPage() {
                   {recordErrors.customerId && <p className="text-sm text-[var(--color-error)] mt-1">{String(recordErrors.customerId.message || 'Customer is required')}</p>}
                 </div>
 
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-sm font-medium text-[var(--color-charcoal)] mb-1">Branch</label>
                     <select {...recordRegister('branchId')} className="input">
@@ -1012,7 +1012,7 @@ export default function GirviPage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-sm font-medium text-[var(--color-charcoal)] mb-1">Total Valuation *</label>
                     <input type="number" step="0.01" {...recordRegister('totalValuation', { required: true })} className="input" />
@@ -1023,7 +1023,7 @@ export default function GirviPage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-sm font-medium text-[var(--color-charcoal)] mb-1">Deposit Date *</label>
                     <input type="date" {...recordRegister('depositDate', { required: true })} className="input" />

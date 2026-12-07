@@ -511,7 +511,7 @@ export default function OrdersPage() {
                       className="input pl-10"
                     />
                   </div>
-                  <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value as typeof filterStatus)} className="input w-auto">
+                  <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value as typeof filterStatus)} className="input w-full sm:w-auto">
                     <option value="all">All Status</option>
                     <option value="received">Received</option>
                     <option value="design_confirmed">Design Confirmed</option>
@@ -1097,7 +1097,7 @@ export default function OrdersPage() {
                   {orderErrors.customerId && <p className="text-sm text-[var(--color-error)] mt-1">{String(orderErrors.customerId.message || 'Customer is required')}</p>}
                 </div>
 
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-sm font-medium text-[var(--color-charcoal)] mb-1">Booking Date *</label>
                     <input type="date" {...orderRegister('bookingDate', { required: true })} className="input" />
@@ -1130,7 +1130,7 @@ export default function OrdersPage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-sm font-medium text-[var(--color-charcoal)] mb-1">Agreed Rate/g *</label>
                     <input type="number" step="0.01" {...orderRegister('agreedRate', { required: true })} className="input" />
@@ -1141,7 +1141,7 @@ export default function OrdersPage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-sm font-medium text-[var(--color-charcoal)] mb-1">Advance Paid</label>
                     <input type="number" step="0.01" {...orderRegister('advancePaid')} className="input" />
