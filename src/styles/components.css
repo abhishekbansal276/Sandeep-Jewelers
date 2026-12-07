@@ -1,0 +1,5 @@
+/* Component styles using Tailwind v4 syntax - no @apply for custom classes */
+/* Use actual Tailwind utility classes in components instead */
+
+/* This file is kept for future component-specific styles if needed */
+/* For now, all component styles use direct Tailwind utilities in JSX */

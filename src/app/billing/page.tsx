@@ -1,0 +1,2716 @@
+// Billing Page - GST Invoice & Rough Estimate
+'use client';
+
+import React, { startTransition, useState, useEffect } from 'react';
+import { MainLayout } from '@/components/layout/MainLayout';
+import { useForm, useFieldArray, Controller } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { z } from 'zod';
+import {
+  Plus,
+  Minus,
+  Trash2,
+  Search,
+  UserPlus,
+  Save,
+  Printer,
+  Download,
+  Share2,
+  CreditCard,
+  Zap,
+  Calculator,
+  Eye,
+  RotateCcw,
+  AlertCircle,
+  CheckCircle,
+  X,
+  Loader2,
+} from 'lucide-react';
+import { formatCurrency, formatDate, formatNumber, formatWeight, numberToWords } from '@/utils/format';
+import { downloadBillPDF } from '@/utils/export';
+import { toast } from 'react-hot-toast';
+import { cn } from '@/utils/cn';
+import { useAuth } from '@/context/AuthContext';
+import { useConfirm } from '@/context/ConfirmContext';
+import { addDocument, fetchCollection, updateDocument } from '@/lib/firestore-helpers';
+import { Customer, GoldRate, NumberSequence, Product } from '@/types';
+import { Pagination, usePagination } from '@/components/ui/Pagination';
+
+// Validation Schemas
+const billItemSchema = z.object({
+  productCode: z.string().optional(),
+  productId: z.string().optional(),
+  category: z.string().min(1, 'Category is required'),
+  metal: z.string().min(1, 'Metal is required'),
+  purity: z.string().min(1, 'Purity is required'),
+  grossWeight: z.number().min(0, 'Gross weight must be positive'),
+  stoneWeight: z.number().min(0),
+  netWeight: z.number().min(0, 'Net weight must be positive'),
+  rate: z.number().min(0, 'Rate must be positive'),
+  makingCharges: z.number().min(0),
+  makingType: z.enum(['fixed', 'percentage']),
+  otherCharges: z.array(z.object({
+    id: z.string(),
+    name: z.string(),
+    amount: z.number().min(0),
+    taxable: z.boolean(),
+  })),
+  discount: z.number().min(0),
+  discountType: z.enum(['fixed', 'percentage']),
+  huid: z.string().optional(),
+  description: z.string().optional(),
+}).refine((item) => item.discountType !== 'percentage' || item.discount <= 10, {
+  message: 'Discount percentage cannot be greater than 10%',
+  path: ['discount'],
+});
+
+const paymentSchema = z.object({
+  method: z.enum(['cash', 'upi', 'bank_transfer', 'card', 'cheque', 'credit', 'other']),
+  amount: z.number().min(0.01, 'Amount must be greater than 0'),
+  reference: z.string().optional(),
+  notes: z.string().optional(),
+});
+
+const billingSchema = z.object({
+  billType: z.enum(['gst_invoice', 'rough_estimate']),
+  customerId: z.string().optional(),
+  customerName: z.string().min(1, 'Customer name is required'),
+  customerMobile: z.string().min(10, 'Valid mobile number required'),
+  customerAddress: z.string().optional(),
+  customerPan: z.string().optional(),
+  customerGstin: z.string().optional(),
+  items: z.array(billItemSchema).min(1, 'At least one item is required'),
+  payments: z.array(paymentSchema),
+  billDiscount: z.number().min(0),
+  billDiscountType: z.enum(['fixed', 'percentage']),
+  notes: z.string().optional(),
+}).refine((data) => data.billDiscountType !== 'percentage' || data.billDiscount <= 10, {
+  message: 'Discount percentage cannot be greater than 10%',
+  path: ['billDiscount'],
+});
+
+const MAX_DISCOUNT_PERCENT = 10;
+
+type BillingFormData = z.infer<typeof billingSchema>;
+type BillItemFormData = z.infer<typeof billItemSchema>;
+type PaymentFormData = z.infer<typeof paymentSchema>;
+
+const PURITIES = ['24K', '22K', '20K', '18K', '999', '950', '925', '916', '833', '750'];
+const CATEGORIES = ['Ring', 'Chain', 'Necklace', 'Earrings', 'Bracelet', 'Bangle', 'Pendant', 'Anklet', 'Coin', 'Other'];
+const METALS = ['Gold', 'Silver', 'Platinum', 'Diamond', 'Other'];
+const PAYMENT_METHODS = [
+  { value: 'cash', label: 'Cash', icon: CreditCard },
+  { value: 'upi', label: 'UPI', icon: Zap },
+  { value: 'bank_transfer', label: 'Bank Transfer', icon: CreditCard },
+  { value: 'card', label: 'Card', icon: CreditCard },
+  { value: 'cheque', label: 'Cheque', icon: CreditCard },
+  { value: 'credit', label: 'Credit/Udhari', icon: CreditCard },
+  { value: 'other', label: 'Other', icon: CreditCard },
+];
+
+export default function BillingPage() {
+  const { dataReady, user, branchId, branches } = useAuth();
+  const { confirm: askConfirm } = useConfirm();
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [goldRates, setGoldRates] = useState<GoldRate[]>([]);
+  const [sequences, setSequences] = useState<NumberSequence[]>([]);
+
+  const [billType, setBillType] = useState<'gst_invoice' | 'rough_estimate'>('gst_invoice');
+  const [showCustomerModal, setShowCustomerModal] = useState(false);
+  const [showNewCustomerModal, setShowNewCustomerModal] = useState(false);
+  const [savingCustomer, setSavingCustomer] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [showProductModal, setShowProductModal] = useState(-1);
+  const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
+  const [isFinalized, setIsFinalized] = useState(false);
+  const [savedBillNumber, setSavedBillNumber] = useState('');
+  const [printMode, setPrintMode] = useState(false);
+  const [printDate, setPrintDate] = useState('');
+  const [customerQuery, setCustomerQuery] = useState('');
+  const [productQuery, setProductQuery] = useState('');
+  const [udhariInterestRate, setUdhariInterestRate] = useState<number>(0);
+  const [udhariRepaymentType, setUdhariRepaymentType] = useState<'fixed_date' | 'monthly_emi'>('fixed_date');
+  const [udhariMonths, setUdhariMonths] = useState<number>(3);
+  const [udhariFixedDate, setUdhariFixedDate] = useState<string>('');
+  const [nowMs, setNowMs] = useState<number | null>(null);
+
+  useEffect(() => {
+    startTransition(() => {
+      const now = Date.now();
+      setNowMs(now);
+      const defaultDue = new Date(now + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+      setUdhariFixedDate((prev) => prev || defaultDue);
+    });
+  }, []);
+
+  const filteredModalCustomers = customers.filter((c) => {
+    const q = customerQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      c.name.toLowerCase().includes(q) ||
+      c.mobile.toLowerCase().includes(q) ||
+      (c.city && c.city.toLowerCase().includes(q)) ||
+      (c.state && c.state.toLowerCase().includes(q)) ||
+      (c.pan && c.pan.toLowerCase().includes(q)) ||
+      (c.gstin && c.gstin.toLowerCase().includes(q))
+    );
+  });
+
+  const filteredModalProducts = products.filter((p) => {
+    const q = productQuery.trim().toLowerCase();
+    if (!q) return true;
+    return p.code.toLowerCase().includes(q) || p.name.toLowerCase().includes(q);
+  });
+
+  const customerPickerPagination = usePagination(filteredModalCustomers, 8);
+  const productPickerPagination = usePagination(filteredModalProducts, 8);
+
+  useEffect(() => {
+    if (!dataReady) return;
+    let active = true;
+    async function loadBillingData() {
+      setLoading(true);
+      try {
+        const [custData, prodData, ratesData, seqData] = await Promise.all([
+          fetchCollection<Customer>('customers'),
+          fetchCollection<Product>('products'),
+          fetchCollection<GoldRate>('goldRates'),
+          fetchCollection<NumberSequence>('numberSequences'),
+        ]);
+        if (!active) return;
+        setCustomers(custData);
+        setProducts(prodData);
+        setGoldRates(ratesData);
+        setSequences(seqData);
+      } catch {
+        toast.error('Failed to load billing data');
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    loadBillingData();
+    return () => {
+      active = false;
+    };
+  }, [dataReady]);
+
+  const {
+    register,
+    control,
+    watch,
+    setValue,
+    handleSubmit,
+    reset,
+    formState: { errors, isSubmitting },
+  } = useForm<BillingFormData>({
+    resolver: zodResolver(billingSchema),
+    defaultValues: {
+      billType: 'gst_invoice',
+      customerName: '',
+      customerMobile: '',
+      customerAddress: '',
+      customerPan: '',
+      customerGstin: '',
+      items: [{
+        category: '',
+        metal: '',
+        purity: '',
+        grossWeight: 0,
+        stoneWeight: 0,
+        netWeight: 0,
+        rate: 0,
+        makingCharges: 0,
+        makingType: 'fixed',
+        otherCharges: [],
+        discount: 0,
+        discountType: 'fixed',
+      }],
+      payments: [],
+      billDiscount: 0,
+      billDiscountType: 'fixed',
+      notes: '',
+    },
+    mode: 'onChange',
+  });
+
+  const { fields: itemFields, append: appendItem, remove: removeItem } = useFieldArray({ control, name: 'items' });
+  const { fields: paymentFields, append: appendPayment, remove: removePayment } = useFieldArray({ control, name: 'payments' });
+
+  const {
+    register: custRegister,
+    handleSubmit: custHandleSubmit,
+    reset: custReset,
+    formState: { errors: custErrors },
+  } = useForm<Partial<Customer>>({
+    defaultValues: {
+      name: '',
+      mobile: '',
+      email: '',
+      pan: '',
+      aadhaar: '',
+      gstin: '',
+      originatingBranchId: 'branch_1',
+      address: '',
+      city: '',
+      state: '',
+      pincode: '',
+      notes: '',
+    },
+  });
+
+  const handleOpenNewCustomerModal = () => {
+    setSelectedCustomer(null);
+    setValue('customerId', '');
+    setValue('customerName', '');
+    setValue('customerMobile', '');
+    setValue('customerAddress', '');
+    setValue('customerPan', '');
+    setValue('customerGstin', '');
+    custReset({
+      name: '',
+      mobile: '',
+      email: '',
+      pan: '',
+      aadhaar: '',
+      gstin: '',
+      originatingBranchId: branchId || branches[0]?.id || 'branch_1',
+      address: '',
+      city: '',
+      state: '',
+      pincode: '',
+      notes: '',
+    });
+    setShowNewCustomerModal(true);
+  };
+
+  const handleCreateCustomer = async (data: Partial<Customer>) => {
+    if (savingCustomer) return;
+    const ok = await askConfirm({
+      title: 'Confirm Create Customer',
+      message: `Add new customer "${data.name}" (${data.mobile})?`,
+      confirmLabel: 'Create Customer',
+    });
+    if (!ok) return;
+    setSavingCustomer(true);
+    try {
+      const now = new Date();
+      const newCustomerPayload = {
+        name: data.name || '',
+        mobile: data.mobile || '',
+        email: data.email || '',
+        pan: data.pan || '',
+        aadhaar: data.aadhaar || '',
+        gstin: data.gstin || '',
+        address: data.address || '',
+        city: data.city || '',
+        state: data.state || '',
+        pincode: data.pincode || '',
+        originatingBranchId: data.originatingBranchId || branchId || branches[0]?.id || 'branch_1',
+        notes: data.notes || '',
+        createdAt: now,
+        updatedAt: now,
+        createdBy: user?.uid || '',
+      };
+      const newId = await addDocument('customers', newCustomerPayload);
+      const createdCustomer: Customer = {
+        id: newId,
+        ...newCustomerPayload,
+      };
+      setCustomers((prev) => [createdCustomer, ...prev]);
+      selectCustomerRecord(createdCustomer);
+      setShowNewCustomerModal(false);
+      toast.success('Customer created!');
+    } catch {
+      toast.error('Failed to save customer');
+    } finally {
+      setSavingCustomer(false);
+    }
+  };
+
+  const items = watch('items');
+  const payments = watch('payments');
+  const billDiscount = watch('billDiscount');
+  const billDiscountType = watch('billDiscountType');
+
+  const clampDiscountValue = (raw: number, type: 'fixed' | 'percentage') => {
+    const num = Number.isFinite(raw) ? Math.max(0, raw) : 0;
+    if (type === 'percentage' && num > MAX_DISCOUNT_PERCENT) {
+      toast.error(`Discount percentage cannot be greater than ${MAX_DISCOUNT_PERCENT}%`, {
+        id: 'max-discount-percent',
+      });
+      return MAX_DISCOUNT_PERCENT;
+    }
+    return num;
+  };
+
+  const isGstBill = billType === 'gst_invoice';
+
+  // Calculate item totals
+  const calculateItemTotals = (item: BillItemFormData) => {
+    const netWeight = item.grossWeight - item.stoneWeight;
+    const metalValue = netWeight * item.rate;
+    let makingAmount = item.makingCharges;
+    if (item.makingType === 'percentage') {
+      makingAmount = (metalValue * item.makingCharges) / 100;
+    }
+    const otherChargesTotal = item.otherCharges.reduce((sum, c) => sum + c.amount, 0);
+    const subtotal = metalValue + makingAmount + otherChargesTotal;
+    let discountAmount = item.discount;
+    if (item.discountType === 'percentage') {
+      const cappedPct = Math.min(MAX_DISCOUNT_PERCENT, Math.max(0, item.discount || 0));
+      discountAmount = (subtotal * cappedPct) / 100;
+    }
+    const taxableValue = Math.max(0, subtotal - discountAmount);
+
+    // GST Calculation (3% only for GST Tax Invoice; 0 for non-GST Rough Estimate)
+    const cgstRate = isGstBill ? 1.5 : 0;
+    const sgstRate = isGstBill ? 1.5 : 0;
+    const igstRate = isGstBill ? 3 : 0;
+    const isInterstate = false; // Would be determined by customer state vs branch state
+
+    const cgstAmount = isInterstate ? 0 : (taxableValue * cgstRate) / 100;
+    const sgstAmount = isInterstate ? 0 : (taxableValue * sgstRate) / 100;
+    const igstAmount = isInterstate ? (taxableValue * igstRate) / 100 : 0;
+    const totalTax = cgstAmount + sgstAmount + igstAmount;
+    const totalAmount = taxableValue + totalTax;
+
+    return {
+      netWeight,
+      metalValue,
+      makingAmount,
+      otherChargesTotal,
+      subtotal,
+      discountAmount,
+      taxableValue,
+      cgstAmount,
+      sgstAmount,
+      igstAmount,
+      totalTax,
+      totalAmount,
+    };
+  };
+
+  // Calculate bill totals
+  const calculateBillTotals = () => {
+    let subtotal = 0;
+    let itemDiscountTotal = 0;
+    let taxableValue = 0;
+    let cgst = 0;
+    let sgst = 0;
+    let igst = 0;
+    let totalTax = 0;
+    let totalGrossWeight = 0;
+    let totalStoneWeight = 0;
+    let totalNetWeight = 0;
+    let totalMetalValue = 0;
+    let totalMakingCharges = 0;
+    let totalOtherCharges = 0;
+
+    items.forEach((item) => {
+      const t = calculateItemTotals(item);
+      subtotal += t.subtotal;
+      itemDiscountTotal += t.discountAmount;
+      taxableValue += t.taxableValue;
+      cgst += t.cgstAmount;
+      sgst += t.sgstAmount;
+      igst += t.igstAmount;
+      totalTax += t.totalTax;
+      totalGrossWeight += Number(item.grossWeight) || 0;
+      totalStoneWeight += Number(item.stoneWeight) || 0;
+      totalNetWeight += Math.max(0, t.netWeight);
+      totalMetalValue += t.metalValue;
+      totalMakingCharges += t.makingAmount;
+      totalOtherCharges += t.otherChargesTotal;
+    });
+
+    // Bill level discount
+    const rawBillDiscount = Number.isFinite(billDiscount) ? Math.max(0, billDiscount) : 0;
+    let billDiscountAmount = rawBillDiscount;
+    if (billDiscountType === 'percentage') {
+      const cappedPct = Math.min(MAX_DISCOUNT_PERCENT, rawBillDiscount);
+      billDiscountAmount = (taxableValue * cappedPct) / 100;
+    }
+
+    taxableValue = Math.max(0, taxableValue - billDiscountAmount);
+    const totalDiscount = itemDiscountTotal + billDiscountAmount;
+
+    // Recalculate tax on discounted taxable value
+    const cgstRate = isGstBill ? 1.5 : 0;
+    const sgstRate = isGstBill ? 1.5 : 0;
+    const igstRate = isGstBill ? 3 : 0;
+    const isInterstate = false;
+
+    cgst = isInterstate ? 0 : (taxableValue * cgstRate) / 100;
+    sgst = isInterstate ? 0 : (taxableValue * sgstRate) / 100;
+    igst = isInterstate ? (taxableValue * igstRate) / 100 : 0;
+    totalTax = cgst + sgst + igst;
+
+    const totalAmount = taxableValue + totalTax;
+    const paidAmount = payments
+      .filter((p) => p.method !== 'credit')
+      .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+    const balanceDue = Math.max(0, totalAmount - paidAmount);
+
+    return {
+      subtotal,
+      itemDiscountTotal,
+      billDiscountAmount,
+      totalDiscount,
+      taxableValue,
+      cgst,
+      sgst,
+      igst,
+      totalTax,
+      totalAmount,
+      paidAmount,
+      balanceDue,
+      totalGrossWeight,
+      totalStoneWeight,
+      totalNetWeight,
+      totalMetalValue,
+      totalMakingCharges,
+      totalOtherCharges,
+    };
+  };
+
+  const totals = calculateBillTotals();
+
+  const calculateUdhariSchedule = (principalRaw: number, baseMs: number | null) => {
+    const principal = Math.max(0, Math.round(principalRaw));
+    const ratePct = Math.max(0, Number(udhariInterestRate) || 0);
+    const monthsCount = Math.max(1, Math.round(Number(udhariMonths) || 1));
+    const baseDate = baseMs !== null ? new Date(baseMs) : null;
+
+    if (udhariRepaymentType === 'fixed_date') {
+      const targetDate = udhariFixedDate
+        ? new Date(udhariFixedDate)
+        : baseDate
+        ? new Date(baseDate.getTime() + 30 * 24 * 60 * 60 * 1000)
+        : null;
+      const interestAmount = Math.round(principal * (ratePct / 100));
+      const totalPayable = principal + interestAmount;
+      return {
+        principal,
+        ratePct,
+        monthsCount: 1,
+        interestAmount,
+        totalPayable,
+        emiAmount: 0,
+        dueDate: targetDate,
+        finalDueDate: targetDate,
+      };
+    }
+
+    const interestAmount = Math.round(principal * (ratePct / 100) * monthsCount);
+    const totalPayable = principal + interestAmount;
+    const finalDueDate = baseDate ? new Date(baseDate) : null;
+    if (finalDueDate) {
+      finalDueDate.setMonth(finalDueDate.getMonth() + monthsCount);
+    }
+
+    const nextEmiDate = baseDate ? new Date(baseDate) : null;
+    if (nextEmiDate) {
+      nextEmiDate.setMonth(nextEmiDate.getMonth() + 1);
+    }
+    const emiAmount = Math.round(totalPayable / monthsCount);
+    return {
+      principal,
+      ratePct,
+      monthsCount,
+      interestAmount,
+      totalPayable,
+      emiAmount,
+      dueDate: nextEmiDate,
+      finalDueDate,
+    };
+  };
+
+  const udhariPreview = calculateUdhariSchedule(totals.balanceDue, nowMs);
+
+  const handleRemovePayment = async (index: number) => {
+    const p = payments[index];
+    const methodLabel = PAYMENT_METHODS.find((m) => m.value === p?.method)?.label || 'Payment';
+    const amountSuffix = p?.amount ? ` of ${formatCurrency(p.amount)}` : '';
+    const ok = await askConfirm({
+      title: 'Remove Payment',
+      message: `Are you sure you want to remove this ${methodLabel} entry${amountSuffix}?`,
+      confirmLabel: 'Remove',
+      variant: 'danger',
+    });
+    if (ok) removePayment(index);
+  };
+  const activeBranch = branches.find((b) => b.id === (branchId || branches[0]?.id));
+  const customerNameVal = watch('customerName') || '';
+  const customerMobileVal = watch('customerMobile') || '';
+  const customerPanVal = watch('customerPan') || '';
+  const customerGstinVal = watch('customerGstin') || '';
+  const customerAddressVal = watch('customerAddress') || '';
+  const billNotesVal = watch('notes') || '';
+
+  const selectCustomerRecord = (customer: Customer) => {
+    setSelectedCustomer(customer);
+    setValue('customerId', customer.id, { shouldValidate: true });
+    setValue('customerName', customer.name, { shouldValidate: true });
+    setValue('customerMobile', customer.mobile, { shouldValidate: true });
+    const fullAddress =
+      customer.address ||
+      [customer.city, customer.state, customer.pincode].filter(Boolean).join(', ');
+    setValue('customerAddress', fullAddress || '');
+    setValue('customerPan', customer.pan || '');
+    setValue('customerGstin', customer.gstin || '');
+  };
+
+  // Handle customer mobile lookup on blur
+  const handleCustomerSearch = (mobile: string) => {
+    const clean = mobile.trim();
+    if (!clean) return;
+    const customer = customers.find((c) => c.mobile === clean);
+    if (customer) {
+      selectCustomerRecord(customer);
+      toast.success(`Customer found: ${customer.name}`);
+    } else {
+      setSelectedCustomer(null);
+      setValue('customerId', '');
+    }
+  };
+
+  // Handle Find button click (searches by name, mobile, city, PAN, or GSTIN)
+  const handleFindCustomer = () => {
+    const nameQuery = (watch('customerName') || '').trim();
+    const mobileQuery = (watch('customerMobile') || '').trim();
+    const query = nameQuery || mobileQuery;
+
+    if (mobileQuery) {
+      const exactMobile = customers.find((c) => c.mobile.trim() === mobileQuery);
+      if (exactMobile) {
+        selectCustomerRecord(exactMobile);
+        toast.success(`Customer selected: ${exactMobile.name}`);
+        return;
+      }
+    }
+
+    if (nameQuery) {
+      const exactName = customers.find(
+        (c) => c.name.trim().toLowerCase() === nameQuery.toLowerCase()
+      );
+      if (exactName) {
+        selectCustomerRecord(exactName);
+        toast.success(`Customer selected: ${exactName.name}`);
+        return;
+      }
+    }
+
+    if (query) {
+      const q = query.toLowerCase();
+      const matches = customers.filter(
+        (c) =>
+          c.name.toLowerCase().includes(q) ||
+          c.mobile.toLowerCase().includes(q) ||
+          (c.city && c.city.toLowerCase().includes(q)) ||
+          (c.pan && c.pan.toLowerCase().includes(q)) ||
+          (c.gstin && c.gstin.toLowerCase().includes(q))
+      );
+      if (matches.length === 1) {
+        selectCustomerRecord(matches[0]);
+        toast.success(`Customer selected: ${matches[0].name}`);
+        return;
+      }
+    }
+
+    setCustomerQuery(query);
+    setShowCustomerModal(true);
+  };
+
+  const findMatchedOption = (options: string[], raw?: string) => {
+    const val = (raw || '').trim();
+    if (!val) return '';
+    return options.find((o) => o.toLowerCase() === val.toLowerCase()) || val;
+  };
+
+  const applyActiveRateForMetalPurity = (index: number, metalVal: string, purityVal: string) => {
+    if (!metalVal || !purityVal) return;
+    const currentRate = Number(watch(`items.${index}.rate`)) || 0;
+    if (currentRate > 0) return;
+    const match = goldRates.find(
+      (r) =>
+        r.isActive &&
+        r.metal.toLowerCase() === metalVal.toLowerCase() &&
+        r.purity.toLowerCase() === purityVal.toLowerCase()
+    );
+    if (match?.rate) {
+      setValue(`items.${index}.rate`, match.rate, { shouldValidate: true });
+    }
+  };
+
+  // Handle product code search
+  const handleProductSearch = (index: number, code: string) => {
+    const clean = code.trim();
+    if (!clean) return;
+    const product = products.find((p) => p.code.toLowerCase() === clean.toLowerCase());
+    if (product) {
+      const matchedCategory = findMatchedOption(CATEGORIES, product.category);
+      const matchedMetal = findMatchedOption(METALS, product.metal);
+      const matchedPurity = findMatchedOption(PURITIES, product.purity);
+      const activeRate =
+        goldRates.find(
+          (r) =>
+            r.isActive &&
+            r.metal.toLowerCase() === product.metal.toLowerCase() &&
+            r.purity.toLowerCase() === product.purity.toLowerCase()
+        )?.rate || product.purchaseRate;
+
+      setValue(`items.${index}.productCode`, product.code, { shouldValidate: true });
+      setValue(`items.${index}.productId`, product.id);
+      setValue(`items.${index}.category`, matchedCategory, { shouldValidate: true });
+      setValue(`items.${index}.metal`, matchedMetal, { shouldValidate: true });
+      setValue(`items.${index}.purity`, matchedPurity, { shouldValidate: true });
+      setValue(`items.${index}.grossWeight`, product.grossWeight, { shouldValidate: true });
+      setValue(`items.${index}.stoneWeight`, product.stoneWeight, { shouldValidate: true });
+      setValue(`items.${index}.netWeight`, product.netWeight, { shouldValidate: true });
+      setValue(`items.${index}.huid`, product.huid || '');
+      setValue(`items.${index}.rate`, activeRate, { shouldValidate: true });
+      toast.success('Product loaded!');
+    } else {
+      toast.error('Product not found in inventory');
+    }
+  };
+
+  const onSubmit = async (data: BillingFormData) => {
+    const previewTotals = calculateBillTotals();
+    if (previewTotals.balanceDue > 0 && udhariRepaymentType === 'fixed_date' && !udhariFixedDate) {
+      toast.error('Please select a fixed due date for remaining Udhari balance');
+      return;
+    }
+    const ok = await askConfirm({
+      title: `Confirm Save ${data.billType === 'gst_invoice' ? 'GST Invoice' : 'Rough Estimate'}`,
+      message:
+        previewTotals.balanceDue > 0
+          ? `Save this bill for ${data.customerName} (${formatCurrency(previewTotals.totalAmount)})? Remaining ${formatCurrency(Math.round(previewTotals.balanceDue))} will be added to Udhari (${udhariPreview.ratePct}%${udhariRepaymentType === 'fixed_date' ? '' : '/mo'} biyaj, total payable ${formatCurrency(udhariPreview.totalPayable)}).`
+          : `Save this bill for ${data.customerName} (${formatCurrency(previewTotals.totalAmount)})?`,
+      confirmLabel: 'Save Bill',
+    });
+    if (!ok) return;
+    try {
+      const now = new Date();
+      const activeBranchId = branchId || branches[0]?.id || 'branch_1';
+      const activeBranchName = branches.find(b => b.id === activeBranchId)?.name || 'Main Branch';
+
+      let customerId = data.customerId || selectedCustomer?.id || '';
+      if (!customerId) {
+        customerId = await addDocument('customers', {
+          name: data.customerName,
+          mobile: data.customerMobile,
+          address: data.customerAddress || '',
+          pan: data.customerPan || '',
+          gstin: data.customerGstin || '',
+          originatingBranchId: activeBranchId,
+          createdAt: now,
+          updatedAt: now,
+          createdBy: user?.uid || '',
+        });
+      }
+
+      const seq = sequences.find(s => s.branchId === activeBranchId && s.series === data.billType);
+      const nextNum = (seq?.lastNumber || 0) + 1;
+      const prefix = seq?.prefix || (data.billType === 'gst_invoice' ? 'GST' : 'EST');
+      const billNumber = `${prefix}-${activeBranchId.replace('branch_', '00')}-${String(nextNum).padStart(3, '0')}`;
+
+      if (seq) {
+        await updateDocument('numberSequences', seq.id, { lastNumber: nextNum, updatedAt: now });
+      }
+
+      const billTotals = calculateBillTotals();
+      const paidAmount = data.payments
+        .filter(p => p.method !== 'credit')
+        .reduce((s, p) => s + Number(p.amount), 0);
+      const balanceDue = Math.max(0, Math.round(billTotals.totalAmount - paidAmount));
+
+      const billId = await addDocument('bills', {
+        billNumber,
+        type: data.billType,
+        branchId: activeBranchId,
+        customerId,
+        customerName: data.customerName,
+        customerMobile: data.customerMobile,
+        items: data.items,
+        subtotal: Math.round(billTotals.subtotal),
+        totalDiscount: Math.round(billTotals.totalDiscount),
+        taxableValue: Math.round(billTotals.taxableValue),
+        cgst: Number(billTotals.cgst.toFixed(2)),
+        sgst: Number(billTotals.sgst.toFixed(2)),
+        igst: Number(billTotals.igst.toFixed(2)),
+        totalTax: Number(billTotals.totalTax.toFixed(2)),
+        totalAmount: Math.round(billTotals.totalAmount),
+        amountInWords: numberToWords(Math.round(billTotals.totalAmount)),
+        paidAmount: Math.round(paidAmount),
+        balanceDue,
+        status: 'finalized',
+        notes: data.notes || '',
+        createdAt: now,
+        updatedAt: now,
+        finalizedAt: now,
+        finalizedBy: user?.uid || '',
+      });
+
+      const soldProductIds = new Set<string>();
+      for (const item of data.items) {
+        if (!item.productId) continue;
+        soldProductIds.add(item.productId);
+        await updateDocument('products', item.productId, {
+          status: 'sold',
+          updatedAt: now,
+        });
+        await addDocument('stockMovements', {
+          productId: item.productId,
+          type: 'sale',
+          quantity: 1,
+          weight: Number(item.netWeight) || 0,
+          fromBranchId: activeBranchId,
+          status: 'completed',
+          notes: `Sold via ${data.billType === 'gst_invoice' ? 'GST Invoice' : 'Rough Estimate'} #${billNumber}`,
+          createdAt: now,
+          createdBy: user?.uid || '',
+        });
+      }
+      if (soldProductIds.size > 0) {
+        setProducts((prev) =>
+          prev.map((prod) =>
+            soldProductIds.has(prod.id) ? { ...prod, status: 'sold', updatedAt: now } : prod
+          )
+        );
+      }
+
+      for (const p of data.payments) {
+        if (p.method === 'credit') continue;
+        await addDocument('payments', {
+          billId,
+          customerId,
+          customerName: data.customerName,
+          type: 'sale',
+          amount: Number(p.amount),
+          method: p.method,
+          reference: p.reference || '',
+          referenceDoc: billNumber,
+          date: now,
+          branchId: activeBranchId,
+          branchName: activeBranchName,
+          receivedBy: user?.displayName || 'Owner',
+          status: 'completed',
+          notes: p.notes || '',
+          createdAt: now,
+        });
+      }
+
+      if (balanceDue > 0) {
+        const schedule = calculateUdhariSchedule(balanceDue, now.getTime());
+        const dueDate = schedule.dueDate || new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+        const scheduleSummary =
+          udhariRepaymentType === 'monthly_emi'
+            ? `Monthly EMI ${formatCurrency(schedule.emiAmount)} × ${schedule.monthsCount} mos`
+            : `Fixed Date (${formatDate(dueDate)})`;
+        const biyajNote =
+          schedule.ratePct > 0
+            ? `Biyaj ${schedule.ratePct}%${udhariRepaymentType === 'fixed_date' ? '' : '/mo'} (+${formatCurrency(schedule.interestAmount)}) • ${scheduleSummary}`
+            : scheduleSummary;
+
+        await addDocument('customerLedger', {
+          customerId,
+          customerName: data.customerName,
+          customerMobile: data.customerMobile,
+          branchId: activeBranchId,
+          type: 'credit',
+          description: `${data.billType === 'gst_invoice' ? 'GST Bill' : 'Estimate'} #${billNumber}`,
+          principalAmount: balanceDue,
+          interestRate: schedule.ratePct,
+          interestAmount: schedule.interestAmount,
+          repaymentType: udhariRepaymentType,
+          durationMonths: udhariRepaymentType === 'fixed_date' ? undefined : schedule.monthsCount,
+          emiAmount: schedule.emiAmount || undefined,
+          amount: schedule.totalPayable,
+          balance: schedule.totalPayable,
+          referenceId: billId,
+          referenceType: 'bill',
+          billNumber,
+          date: now,
+          dueDate,
+          finalDueDate: schedule.finalDueDate || dueDate,
+          notes: biyajNote,
+          status: 'upcoming',
+          createdAt: now,
+          createdBy: user?.uid || '',
+        });
+      }
+
+      setSavedBillNumber(billNumber);
+      toast.success(`${data.billType === 'gst_invoice' ? 'GST Invoice' : 'Rough Estimate'} #${billNumber} saved!`);
+      setIsFinalized(true);
+    } catch {
+      toast.error('Failed to save bill');
+    }
+  };
+
+  const finalizeBill = async () => {
+    if (totals.balanceDue > 0) {
+      if (udhariRepaymentType === 'fixed_date' && !udhariFixedDate) {
+        toast.error('Please select a fixed due date for the remaining Udhari balance');
+        return;
+      }
+      const planText =
+        udhariRepaymentType === 'monthly_emi'
+          ? `Monthly EMI ${formatCurrency(udhariPreview.emiAmount)} × ${udhariPreview.monthsCount} mos`
+          : `Fixed Date (${udhariFixedDate})`;
+      const ok = await askConfirm({
+        title: 'Finalize & Add Balance to Udhari?',
+        message: `Remaining balance of ${formatCurrency(Math.round(totals.balanceDue))} will be added to Udhari with ${udhariPreview.ratePct}%${udhariRepaymentType === 'fixed_date' ? '' : '/mo'} biyaj (Total payable: ${formatCurrency(udhariPreview.totalPayable)}, ${planText}). Continue?`,
+        confirmLabel: 'Finalize & Add to Udhari',
+        variant: 'warning',
+      });
+      if (!ok) return;
+    } else {
+      const ok = await askConfirm({
+        title: 'Confirm Finalize Bill',
+        message: `Finalize ${billType === 'gst_invoice' ? 'GST Tax Invoice' : 'Rough Estimate'} for ${formatCurrency(totals.totalAmount)}?`,
+        confirmLabel: 'Finalize Bill',
+      });
+      if (!ok) return;
+    }
+    setIsFinalized(true);
+    toast.success('Bill finalized!');
+  };
+
+  const printBill = () => {
+    setPrintDate(new Date().toLocaleDateString('en-IN'));
+    setPrintMode(true);
+    setTimeout(() => {
+      window.print();
+      setPrintMode(false);
+    }, 100);
+  };
+
+  const downloadPDF = () => {
+    if (!items || items.length === 0) {
+      toast.error('Add at least one item before downloading PDF');
+      return;
+    }
+    try {
+      const pdfItems = items.map((item) => {
+        const calc = calculateItemTotals(item);
+        return {
+          productCode: item.productCode,
+          huid: item.huid,
+          category: item.category || 'Item',
+          metal: item.metal || '',
+          purity: item.purity || '',
+          grossWeight: Number(item.grossWeight) || 0,
+          stoneWeight: Number(item.stoneWeight) || 0,
+          netWeight: calc.netWeight,
+          rate: Number(item.rate) || 0,
+          metalValue: calc.metalValue,
+          makingAmount: calc.makingAmount,
+          makingCharges: item.makingCharges,
+          makingType: item.makingType,
+          discountAmount: calc.discountAmount,
+          taxableValue: calc.taxableValue,
+          totalAmount: calc.totalAmount,
+        };
+      });
+
+      const pdfPayments = payments
+        .filter((p) => p.method !== 'credit')
+        .map((p) => ({
+          method: p.method,
+          amount: Number(p.amount) || 0,
+          reference: p.reference,
+        }));
+
+      const udhariSummaryText =
+        totals.balanceDue > 0
+          ? udhariRepaymentType === 'monthly_emi'
+            ? `Balance Rs. ${Math.round(totals.balanceDue).toLocaleString('en-IN')} | Biyaj ${udhariPreview.ratePct}%/mo | EMI Rs. ${udhariPreview.emiAmount.toLocaleString('en-IN')} x ${udhariPreview.monthsCount} mos (Payable Rs. ${udhariPreview.totalPayable.toLocaleString('en-IN')})`
+            : `Balance Rs. ${Math.round(totals.balanceDue).toLocaleString('en-IN')} | Biyaj ${udhariPreview.ratePct}% | Due ${udhariFixedDate || '30 days'} (Payable Rs. ${udhariPreview.totalPayable.toLocaleString('en-IN')})`
+          : undefined;
+
+      downloadBillPDF({
+        billType,
+        billNumber: savedBillNumber || undefined,
+        dateStr: new Date().toLocaleDateString('en-IN'),
+        statusLabel: isFinalized ? 'Finalized' : 'Draft',
+        branchName: activeBranch?.name || 'Sandeep Jewellers',
+        branchAddress: activeBranch?.address,
+        branchPhone: activeBranch?.phone,
+        branchGstin: activeBranch?.gstin,
+        customerName: customerNameVal,
+        customerMobile: customerMobileVal,
+        customerAddress: customerAddressVal,
+        customerPan: customerPanVal,
+        customerGstin: customerGstinVal,
+        items: pdfItems,
+        payments: pdfPayments,
+        subtotal: totals.subtotal,
+        totalDiscount: totals.totalDiscount,
+        taxableValue: totals.taxableValue,
+        cgst: totals.cgst,
+        sgst: totals.sgst,
+        igst: totals.igst,
+        totalTax: totals.totalTax,
+        totalAmount: totals.totalAmount,
+        paidAmount: totals.paidAmount,
+        balanceDue: totals.balanceDue,
+        udhariSummary: udhariSummaryText,
+        notes: billNotesVal,
+      });
+      toast.success('Bill PDF downloaded!');
+    } catch {
+      toast.error('Failed to generate bill PDF');
+    }
+  };
+
+  const shareWhatsApp = () => {
+    const message = `${billType === 'gst_invoice' ? 'GST Invoice' : 'Rough Estimate'} - Total: ${formatCurrency(totals.totalAmount)}`;
+    const url = `https://wa.me/?text=${encodeURIComponent(message)}`;
+    window.open(url, '_blank');
+  };
+
+  const resetForm = () => {
+    reset({
+      billType,
+      customerName: '',
+      customerMobile: '',
+      customerAddress: '',
+      customerPan: '',
+      customerGstin: '',
+      items: [{
+        category: '',
+        metal: '',
+        purity: '',
+        grossWeight: 0,
+        stoneWeight: 0,
+        netWeight: 0,
+        rate: 0,
+        makingCharges: 0,
+        makingType: 'fixed',
+        otherCharges: [],
+        discount: 0,
+        discountType: 'fixed',
+      }],
+      payments: [],
+      billDiscount: 0,
+      billDiscountType: 'fixed',
+      notes: '',
+    });
+    setSelectedCustomer(null);
+    setIsFinalized(false);
+    setSavedBillNumber('');
+    setUdhariInterestRate(0);
+    setUdhariRepaymentType('fixed_date');
+    setUdhariMonths(3);
+  };
+
+  // Render bill for printing
+  if (printMode) {
+    return (
+      <div className="p-6 sm:p-8 max-w-4xl mx-auto bg-white text-[var(--color-charcoal)]">
+        <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-[var(--color-border)] pb-4 mb-4">
+          <div>
+            <h1 className="text-2xl font-heading font-bold">
+              {billType === 'gst_invoice' ? 'GST TAX INVOICE' : 'ROUGH ESTIMATE'}
+            </h1>
+            <p className="text-sm text-[var(--color-charcoal-light)]">
+              {activeBranch?.name || 'Sandeep Jewellers'}
+              {activeBranch?.address ? ` • ${activeBranch.address}` : ''}
+            </p>
+            {isGstBill && activeBranch?.gstin && (
+              <p className="text-xs font-mono text-[var(--color-charcoal-light)]">GSTIN: {activeBranch.gstin}</p>
+            )}
+          </div>
+          <div className="text-right text-sm">
+            <p><strong>Date:</strong> {printDate}</p>
+            <p><strong>Status:</strong> {isFinalized ? 'Finalized' : 'Draft'}</p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-[var(--color-ivory)] rounded-lg border border-[var(--color-border)] text-sm mb-4">
+          <div>
+            <p><strong>Customer:</strong> {customerNameVal || '-'}</p>
+            <p><strong>Mobile:</strong> {customerMobileVal || '-'}</p>
+            {customerAddressVal && <p><strong>Address:</strong> {customerAddressVal}</p>}
+          </div>
+          <div className="sm:text-right">
+            {customerPanVal && <p><strong>PAN:</strong> {customerPanVal}</p>}
+            {isGstBill && customerGstinVal && <p><strong>GSTIN:</strong> {customerGstinVal}</p>}
+          </div>
+        </div>
+
+        <table className="w-full border-collapse text-xs sm:text-sm">
+          <thead>
+            <tr className="border-b-2 border-[var(--color-border)] bg-[var(--color-cream)]">
+              <th className="text-left p-2">#</th>
+              <th className="text-left p-2">Item / Details</th>
+              <th className="text-right p-2">Gross Wt</th>
+              <th className="text-right p-2">Stone Wt</th>
+              <th className="text-right p-2">Net Wt</th>
+              <th className="text-right p-2">Rate/g</th>
+              <th className="text-right p-2">Metal Val</th>
+              <th className="text-right p-2">Making</th>
+              <th className="text-right p-2">Disc</th>
+              <th className="text-right p-2">{isGstBill ? 'Taxable' : 'Net Amount'}</th>
+              <th className="text-right p-2">Total</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((item, i) => {
+              const t = calculateItemTotals(item);
+              return (
+                <tr key={i} className="border-b border-[var(--color-border)]">
+                  <td className="p-2">{i + 1}</td>
+                  <td className="p-2">
+                    <div className="font-medium">
+                      {item.category || 'Item'} ({[item.metal, item.purity].filter(Boolean).join(' ') || '-'})
+                    </div>
+                    <div className="text-xs text-[var(--color-charcoal-light)]">
+                      {item.productCode ? `Code: ${item.productCode}` : ''}
+                      {item.huid ? `${item.productCode ? ' • ' : ''}HUID: ${item.huid}` : ''}
+                    </div>
+                  </td>
+                  <td className="text-right p-2 tabular-nums">{formatWeight(item.grossWeight || 0)}</td>
+                  <td className="text-right p-2 tabular-nums">{formatWeight(item.stoneWeight || 0)}</td>
+                  <td className="text-right p-2 tabular-nums font-medium">{formatWeight(t.netWeight)}</td>
+                  <td className="text-right p-2 tabular-nums">{formatCurrency(item.rate || 0)}</td>
+                  <td className="text-right p-2 tabular-nums">{formatCurrency(t.metalValue)}</td>
+                  <td className="text-right p-2 tabular-nums">
+                    {formatCurrency(t.makingAmount)}
+                    {item.makingType === 'percentage' && item.makingCharges ? ` (${item.makingCharges}%)` : ''}
+                  </td>
+                  <td className="text-right p-2 tabular-nums text-[var(--color-error)]">
+                    {t.discountAmount > 0 ? `-${formatCurrency(t.discountAmount)}` : '-'}
+                  </td>
+                  <td className="text-right p-2 tabular-nums">{formatCurrency(t.taxableValue)}</td>
+                  <td className="text-right p-2 tabular-nums font-semibold">{formatCurrency(t.totalAmount)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+
+        <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
+          <div className="space-y-1">
+            {payments.length > 0 && (
+              <div>
+                <p className="font-semibold mb-1">Payments:</p>
+                {payments.map((p, idx) => (
+                  <p key={idx} className="text-xs">
+                    {p.method.toUpperCase()}: {formatCurrency(p.amount || 0)}
+                    {p.reference ? ` (Ref: ${p.reference})` : ''}
+                  </p>
+                ))}
+              </div>
+            )}
+            {billNotesVal && <p className="text-xs text-[var(--color-charcoal-light)]">Notes: {billNotesVal}</p>}
+          </div>
+          <div className="space-y-1 text-right">
+            <p>Subtotal: <strong>{formatCurrency(totals.subtotal)}</strong></p>
+            <p className="text-[var(--color-error)]">Total Discount: <strong>-{formatCurrency(totals.totalDiscount)}</strong></p>
+            <p>{isGstBill ? 'Taxable Value' : 'Net Amount'}: <strong>{formatCurrency(totals.taxableValue)}</strong></p>
+            {isGstBill && (
+              <>
+                <p>CGST (1.5%): {formatCurrency(totals.cgst)} | SGST (1.5%): {formatCurrency(totals.sgst)} | IGST (3%): {formatCurrency(totals.igst)}</p>
+                <p>Total Tax: <strong>{formatCurrency(totals.totalTax)}</strong></p>
+              </>
+            )}
+            <p className="text-lg font-bold border-t border-[var(--color-border)] pt-1">
+              Grand Total: {formatCurrency(totals.totalAmount)}
+            </p>
+            <p>Paid: {formatCurrency(totals.paidAmount)} | Balance Due: {formatCurrency(Math.max(0, totals.balanceDue))}</p>
+            <p className="text-xs text-[var(--color-charcoal-light)]">{numberToWords(Math.round(totals.totalAmount))}</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <MainLayout pageLoading={loading} loadingLabel="Billing">
+      <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
+        {/* Header */}
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div>
+            <h1 className="text-2xl lg:text-3xl font-heading font-semibold text-[var(--color-charcoal)]">
+              {billType === 'gst_invoice' ? 'GST Tax Invoice' : 'Rough Estimate'}
+            </h1>
+            <p className="text-[var(--color-charcoal-light)] mt-1">
+              {billType === 'gst_invoice' ? 'Create official GST tax invoice' : 'Create non-GST rough estimate'}
+            </p>
+          </div>
+          <div className="inline-flex flex-wrap items-center gap-2 bg-white p-1.5 rounded-lg border border-[var(--color-border)] self-start sm:self-auto">
+            <label
+              className={cn(
+                'flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium cursor-pointer transition-colors',
+                billType === 'gst_invoice'
+                  ? 'bg-[var(--color-champagne)] text-[var(--color-antique-gold)]'
+                  : 'text-[var(--color-charcoal-light)]'
+              )}
+            >
+              <input
+                type="radio"
+                value="gst_invoice"
+                checked={billType === 'gst_invoice'}
+                onChange={() => { setBillType('gst_invoice'); setValue('billType', 'gst_invoice'); }}
+                className="sr-only"
+              />
+              GST Invoice
+            </label>
+            <label
+              className={cn(
+                'flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium cursor-pointer transition-colors',
+                billType === 'rough_estimate'
+                  ? 'bg-[var(--color-champagne)] text-[var(--color-antique-gold)]'
+                  : 'text-[var(--color-charcoal-light)]'
+              )}
+            >
+              <input
+                type="radio"
+                value="rough_estimate"
+                checked={billType === 'rough_estimate'}
+                onChange={() => { setBillType('rough_estimate'); setValue('billType', 'rough_estimate'); }}
+                className="sr-only"
+              />
+              Rough Estimate
+            </label>
+          </div>
+        </div>
+
+        {/* Customer Section */}
+        <div className="card">
+          <div className="card-header flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-lg font-semibold text-[var(--color-charcoal)]">Customer Details</h2>
+            <button
+              type="button"
+              onClick={handleOpenNewCustomerModal}
+              className="btn-secondary text-sm"
+            >
+              <UserPlus className="w-4 h-4" />
+              New Customer
+            </button>
+          </div>
+          <div className="card-body">
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+              <div className="md:col-span-2 min-w-0">
+                <label className="block text-sm font-medium text-[var(--color-charcoal)] mb-1">Customer Name *</label>
+                <div className="flex gap-2">
+                  <input
+                    {...register('customerName')}
+                    className={cn('input flex-1 min-w-0', errors.customerName && 'input-error')}
+                    placeholder="Enter customer name"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleFindCustomer();
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={handleFindCustomer}
+                    className="btn-secondary flex-shrink-0"
+                    title="Find customer by name or mobile"
+                  >
+                    <Search className="w-4 h-4" />
+                    <span className="hidden sm:inline">Find</span>
+                  </button>
+                </div>
+                {errors.customerName && <p className="text-sm text-[var(--color-error)] mt-1">{errors.customerName.message}</p>}
+              </div>
+              <div className="min-w-0">
+                <label className="block text-sm font-medium text-[var(--color-charcoal)] mb-1">Mobile *</label>
+                <input
+                  {...register('customerMobile')}
+                  className={cn('input', errors.customerMobile && 'input-error')}
+                  placeholder="9876543210"
+                  onBlur={(e) => handleCustomerSearch(e.target.value)}
+                />
+                {errors.customerMobile && <p className="text-sm text-[var(--color-error)] mt-1">{errors.customerMobile.message}</p>}
+              </div>
+              <div className="min-w-0">
+                <label className="block text-sm font-medium text-[var(--color-charcoal)] mb-1">PAN</label>
+                <input {...register('customerPan')} className="input" placeholder="ABCDE1234F" />
+              </div>
+            </div>
+            <div className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className={cn('min-w-0', isGstBill ? 'md:col-span-2' : 'md:col-span-3')}>
+                <label className="block text-sm font-medium text-[var(--color-charcoal)] mb-1">Address</label>
+                <textarea {...register('customerAddress')} className="input" rows={2} placeholder="Full address" />
+              </div>
+              {isGstBill && (
+                <div className="min-w-0">
+                  <label className="block text-sm font-medium text-[var(--color-charcoal)] mb-1">GSTIN</label>
+                  <input {...register('customerGstin')} className="input" placeholder="27ABCDE1234F1Z5" />
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Items Section */}
+        <div className="card">
+          <div className="card-header flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-lg font-semibold text-[var(--color-charcoal)]">Items ({itemFields.length})</h2>
+            <button
+              type="button"
+              onClick={() => appendItem({
+                category: '',
+                metal: '',
+                purity: '',
+                grossWeight: 0,
+                stoneWeight: 0,
+                netWeight: 0,
+                rate: 0,
+                makingCharges: 0,
+                makingType: 'fixed',
+                otherCharges: [],
+                discount: 0,
+                discountType: 'fixed',
+              })}
+              className="btn-primary text-sm"
+            >
+              <Plus className="w-4 h-4" />
+              Add Item
+            </button>
+          </div>
+          <div className="card-body p-0">
+            {/* Responsive Card Layout for Mobile, Tablet & Laptop (< xl) */}
+            <div className="xl:hidden divide-y divide-[var(--color-border)]">
+              {itemFields.map((field, index) => {
+                const item = items[index];
+                const itemTotals = item ? calculateItemTotals(item) : null;
+                return (
+                  <div key={field.id} className="p-4 space-y-4">
+                    <div className="flex items-center justify-between">
+                      <span className="badge-primary">Item #{index + 1}</span>
+                      <div className="flex items-center gap-3">
+                        {itemTotals && (
+                          <span className="text-sm font-semibold text-[var(--color-primary)]">
+                            Total: {formatCurrency(itemTotals.totalAmount)}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => removeItem(index)}
+                          className="btn-ghost p-1.5 text-[var(--color-error)]"
+                          disabled={itemFields.length <= 1}
+                          aria-label="Remove item"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                      <div>
+                        <label className="label">Product Code</label>
+                        <div className="flex gap-1">
+                          <input
+                            value={watch(`items.${index}.productCode`) || ''}
+                            onChange={(e) => setValue(`items.${index}.productCode`, e.target.value)}
+                            onBlur={(e) => handleProductSearch(index, e.target.value)}
+                            className="input text-sm flex-1 min-w-0"
+                            placeholder="GRC-001"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowProductModal(index)}
+                            className="btn-secondary px-2.5 flex-shrink-0"
+                            aria-label="Search products"
+                          >
+                            <Search className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="label">Category *</label>
+                        <select
+                          value={watch(`items.${index}.category`) || ''}
+                          onChange={(e) => setValue(`items.${index}.category`, e.target.value, { shouldValidate: true })}
+                          className="input text-sm"
+                        >
+                          <option value="">Select</option>
+                          {CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+                          {watch(`items.${index}.category`) &&
+                            !CATEGORIES.includes(watch(`items.${index}.category`)) && (
+                              <option value={watch(`items.${index}.category`)}>
+                                {watch(`items.${index}.category`)}
+                              </option>
+                            )}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="label">Metal *</label>
+                        <select
+                          value={watch(`items.${index}.metal`) || ''}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setValue(`items.${index}.metal`, val, { shouldValidate: true });
+                            applyActiveRateForMetalPurity(index, val, watch(`items.${index}.purity`) || '');
+                          }}
+                          className="input text-sm"
+                        >
+                          <option value="">Metal</option>
+                          {METALS.map(m => <option key={m} value={m}>{m}</option>)}
+                          {watch(`items.${index}.metal`) &&
+                            !METALS.includes(watch(`items.${index}.metal`)) && (
+                              <option value={watch(`items.${index}.metal`)}>
+                                {watch(`items.${index}.metal`)}
+                              </option>
+                            )}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="label">Purity *</label>
+                        <select
+                          value={watch(`items.${index}.purity`) || ''}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setValue(`items.${index}.purity`, val, { shouldValidate: true });
+                            applyActiveRateForMetalPurity(index, watch(`items.${index}.metal`) || '', val);
+                          }}
+                          className="input text-sm"
+                        >
+                          <option value="">Purity</option>
+                          {PURITIES.map(p => <option key={p} value={p}>{p}</option>)}
+                          {watch(`items.${index}.purity`) &&
+                            !PURITIES.includes(watch(`items.${index}.purity`)) && (
+                              <option value={watch(`items.${index}.purity`)}>
+                                {watch(`items.${index}.purity`)}
+                              </option>
+                            )}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="label">Gross Wt (g)</label>
+                        <input
+                          type="number"
+                          step="0.001"
+                          value={watch(`items.${index}.grossWeight`) ?? 0}
+                          onChange={(e) => {
+                            const gross = parseFloat(e.target.value) || 0;
+                            const stone = Number(watch(`items.${index}.stoneWeight`)) || 0;
+                            setValue(`items.${index}.grossWeight`, gross);
+                            setValue(`items.${index}.netWeight`, Math.max(0, gross - stone));
+                          }}
+                          className="input text-sm text-right"
+                        />
+                      </div>
+                      <div>
+                        <label className="label">Stone Wt (g)</label>
+                        <input
+                          type="number"
+                          step="0.001"
+                          value={watch(`items.${index}.stoneWeight`) ?? 0}
+                          onChange={(e) => {
+                            const stone = parseFloat(e.target.value) || 0;
+                            const gross = Number(watch(`items.${index}.grossWeight`)) || 0;
+                            setValue(`items.${index}.stoneWeight`, stone);
+                            setValue(`items.${index}.netWeight`, Math.max(0, gross - stone));
+                          }}
+                          className="input text-sm text-right"
+                        />
+                      </div>
+                      <div>
+                        <label className="label">Net Wt (g)</label>
+                        <input
+                          type="number"
+                          step="0.001"
+                          value={watch(`items.${index}.netWeight`) ?? 0}
+                          className="input text-sm text-right bg-[var(--color-ivory)] font-medium"
+                          readOnly
+                        />
+                      </div>
+                      <div>
+                        <label className="label">Rate / g</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={watch(`items.${index}.rate`) ?? 0}
+                          onChange={(e) => setValue(`items.${index}.rate`, parseFloat(e.target.value) || 0)}
+                          className="input text-sm text-right"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label className="label">Making Charges</label>
+                        <div className="flex gap-2">
+                          <input
+                            type="number"
+                            step="0.01"
+                            value={watch(`items.${index}.makingCharges`) ?? 0}
+                            onChange={(e) => setValue(`items.${index}.makingCharges`, parseFloat(e.target.value) || 0)}
+                            className="input text-sm text-right flex-1 min-w-0"
+                          />
+                          <select
+                            value={watch(`items.${index}.makingType`) || 'fixed'}
+                            onChange={(e) => setValue(`items.${index}.makingType`, e.target.value as 'fixed' | 'percentage')}
+                            className="input text-sm w-24 flex-shrink-0"
+                          >
+                            <option value="fixed">Fixed</option>
+                            <option value="percentage">%</option>
+                          </select>
+                        </div>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="label">Discount</label>
+                        <div className="flex gap-2">
+                          <input
+                            type="number"
+                            step="0.01"
+                            min={0}
+                            max={(watch(`items.${index}.discountType`) || 'fixed') === 'percentage' ? MAX_DISCOUNT_PERCENT : undefined}
+                            value={watch(`items.${index}.discount`) ?? 0}
+                            onChange={(e) => {
+                              const type = (watch(`items.${index}.discountType`) || 'fixed') as 'fixed' | 'percentage';
+                              setValue(
+                                `items.${index}.discount`,
+                                clampDiscountValue(parseFloat(e.target.value) || 0, type),
+                                { shouldValidate: true }
+                              );
+                            }}
+                            className="input text-sm text-right flex-1 min-w-0"
+                          />
+                          <select
+                            value={watch(`items.${index}.discountType`) || 'fixed'}
+                            onChange={(e) => {
+                              const nextType = e.target.value as 'fixed' | 'percentage';
+                              setValue(`items.${index}.discountType`, nextType, { shouldValidate: true });
+                              const currentVal = Number(watch(`items.${index}.discount`)) || 0;
+                              setValue(
+                                `items.${index}.discount`,
+                                clampDiscountValue(currentVal, nextType),
+                                { shouldValidate: true }
+                              );
+                            }}
+                            className="input text-sm w-24 flex-shrink-0"
+                          >
+                            <option value="fixed">Fixed</option>
+                            <option value="percentage">%</option>
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Desktop Table View (xl+) */}
+            <div className="hidden xl:block table-container border-0 rounded-t-none">
+              <table className="table min-w-[1440px]">
+                <thead>
+                  <tr>
+                    <th className="w-10 text-center">#</th>
+                    <th className="min-w-[155px]">Product Code</th>
+                    <th className="min-w-[138px]">Category</th>
+                    <th className="min-w-[216px]">Metal / Purity</th>
+                    <th className="min-w-[104px] text-right">Gross Wt (g)</th>
+                    <th className="min-w-[104px] text-right">Stone Wt (g)</th>
+                    <th className="min-w-[104px] text-right">Net Wt (g)</th>
+                    <th className="min-w-[114px] text-right">Rate/g</th>
+                    <th className="min-w-[172px] text-right">Making</th>
+                    <th className="min-w-[172px] text-right">Discount</th>
+                    <th className="min-w-[108px] text-right">{isGstBill ? 'Taxable' : 'Net Amount'}</th>
+                    <th className="min-w-[108px] text-right">Total</th>
+                    <th className="w-12 text-center"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {itemFields.map((field, index) => (
+                    <tr key={field.id}>
+                      <td className="font-medium text-center">{index + 1}</td>
+                      <td>
+                        <Controller
+                          name={`items.${index}.productCode`}
+                          control={control}
+                          rules={{ required: false }}
+                          render={({ field }) => (
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                {...field}
+                                className="input text-sm flex-1 min-w-[100px] !px-2.5 !py-1.5"
+                                placeholder="GRC-001"
+                                onBlur={(e) => handleProductSearch(index, e.target.value)}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setShowProductModal(index)}
+                                className="btn-ghost p-1.5 shrink-0"
+                                aria-label="Search products"
+                              >
+                                <Search className="w-4 h-4" />
+                              </button>
+                            </div>
+                          )}
+                        />
+                      </td>
+                      <td>
+                        <Controller
+                          name={`items.${index}.category`}
+                          control={control}
+                          rules={{ required: true }}
+                          render={({ field }) => (
+                            <select {...field} className="input text-sm w-full min-w-[118px] !px-2.5 !py-1.5">
+                              <option value="">Select</option>
+                              {CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+                              {field.value && !CATEGORIES.includes(field.value) && (
+                                <option value={field.value}>{field.value}</option>
+                              )}
+                            </select>
+                          )}
+                        />
+                      </td>
+                      <td>
+                        <div className="flex items-center gap-1.5">
+                          <Controller
+                            name={`items.${index}.metal`}
+                            control={control}
+                            rules={{ required: true }}
+                            render={({ field }) => (
+                              <select
+                                {...field}
+                                onChange={(e) => {
+                                  field.onChange(e.target.value);
+                                  applyActiveRateForMetalPurity(index, e.target.value, watch(`items.${index}.purity`) || '');
+                                }}
+                                className="input text-sm w-[114px] shrink-0 !px-2 !py-1.5"
+                              >
+                                <option value="">Metal</option>
+                                {METALS.map(m => <option key={m} value={m}>{m}</option>)}
+                                {field.value && !METALS.includes(field.value) && (
+                                  <option value={field.value}>{field.value}</option>
+                                )}
+                              </select>
+                            )}
+                          />
+                          <Controller
+                            name={`items.${index}.purity`}
+                            control={control}
+                            rules={{ required: true }}
+                            render={({ field }) => (
+                              <select
+                                {...field}
+                                onChange={(e) => {
+                                  field.onChange(e.target.value);
+                                  applyActiveRateForMetalPurity(index, watch(`items.${index}.metal`) || '', e.target.value);
+                                }}
+                                className="input text-sm w-[82px] shrink-0 !px-2 !py-1.5"
+                              >
+                                <option value="">Purity</option>
+                                {PURITIES.map(p => <option key={p} value={p}>{p}</option>)}
+                                {field.value && !PURITIES.includes(field.value) && (
+                                  <option value={field.value}>{field.value}</option>
+                                )}
+                              </select>
+                            )}
+                          />
+                        </div>
+                      </td>
+                      <td>
+                        <Controller
+                          name={`items.${index}.grossWeight`}
+                          control={control}
+                          rules={{ required: true, min: 0 }}
+                          render={({ field }) => (
+                            <input
+                              type="number"
+                              step="0.001"
+                              {...field}
+                              className="input text-sm text-right tabular-nums w-full !px-2 !py-1.5"
+                              placeholder="0.000"
+                              onChange={(e) => {
+                                const gross = parseFloat(e.target.value) || 0;
+                                field.onChange(gross);
+                                const stone = Number(watch(`items.${index}.stoneWeight`)) || 0;
+                                setValue(`items.${index}.netWeight`, Math.max(0, gross - stone));
+                              }}
+                            />
+                          )}
+                        />
+                      </td>
+                      <td>
+                        <Controller
+                          name={`items.${index}.stoneWeight`}
+                          control={control}
+                          render={({ field }) => (
+                            <input
+                              type="number"
+                              step="0.001"
+                              {...field}
+                              className="input text-sm text-right tabular-nums w-full !px-2 !py-1.5"
+                              placeholder="0.000"
+                              onChange={(e) => {
+                                const stone = parseFloat(e.target.value) || 0;
+                                field.onChange(stone);
+                                const gross = Number(watch(`items.${index}.grossWeight`)) || 0;
+                                setValue(`items.${index}.netWeight`, Math.max(0, gross - stone));
+                              }}
+                            />
+                          )}
+                        />
+                      </td>
+                      <td>
+                        <Controller
+                          name={`items.${index}.netWeight`}
+                          control={control}
+                          render={({ field }) => (
+                            <input
+                              type="number"
+                              step="0.001"
+                              {...field}
+                              className="input text-sm text-right tabular-nums w-full font-medium bg-[var(--color-ivory)] !px-2 !py-1.5"
+                              placeholder="0.000"
+                              readOnly
+                            />
+                          )}
+                        />
+                      </td>
+                      <td>
+                        <Controller
+                          name={`items.${index}.rate`}
+                          control={control}
+                          rules={{ required: true, min: 0 }}
+                          render={({ field }) => (
+                            <input
+                              type="number"
+                              step="0.01"
+                              value={field.value ?? 0}
+                              onChange={(e) => field.onChange(parseFloat(e.target.value) || 0)}
+                              className="input text-sm text-right tabular-nums w-full !px-2 !py-1.5"
+                              placeholder="0.00"
+                            />
+                          )}
+                        />
+                      </td>
+                      <td>
+                        <div className="flex items-center gap-1.5">
+                          <Controller
+                            name={`items.${index}.makingCharges`}
+                            control={control}
+                            render={({ field }) => (
+                              <input
+                                type="number"
+                                step="0.01"
+                                value={field.value ?? 0}
+                                onChange={(e) => field.onChange(parseFloat(e.target.value) || 0)}
+                                className="input text-sm text-right tabular-nums flex-1 min-w-[74px] !px-2 !py-1.5"
+                                placeholder="0.00"
+                              />
+                            )}
+                          />
+                          <Controller
+                            name={`items.${index}.makingType`}
+                            control={control}
+                            render={({ field }) => (
+                              <select {...field} className="input text-sm w-[78px] shrink-0 !px-2 !py-1.5">
+                                <option value="fixed">Fixed</option>
+                                <option value="percentage">%</option>
+                              </select>
+                            )}
+                          />
+                        </div>
+                      </td>
+                      <td>
+                        <div className="flex items-center gap-1.5">
+                          <Controller
+                            name={`items.${index}.discount`}
+                            control={control}
+                            render={({ field }) => {
+                              const itemDiscountType = (watch(`items.${index}.discountType`) || 'fixed') as 'fixed' | 'percentage';
+                              return (
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min={0}
+                                  max={itemDiscountType === 'percentage' ? MAX_DISCOUNT_PERCENT : undefined}
+                                  value={field.value ?? 0}
+                                  onChange={(e) =>
+                                    field.onChange(
+                                      clampDiscountValue(parseFloat(e.target.value) || 0, itemDiscountType)
+                                    )
+                                  }
+                                  className="input text-sm text-right tabular-nums flex-1 min-w-[74px] !px-2 !py-1.5"
+                                  placeholder="0.00"
+                                />
+                              );
+                            }}
+                          />
+                          <Controller
+                            name={`items.${index}.discountType`}
+                            control={control}
+                            render={({ field }) => (
+                              <select
+                                {...field}
+                                onChange={(e) => {
+                                  const nextType = e.target.value as 'fixed' | 'percentage';
+                                  field.onChange(nextType);
+                                  const currentVal = Number(watch(`items.${index}.discount`)) || 0;
+                                  setValue(
+                                    `items.${index}.discount`,
+                                    clampDiscountValue(currentVal, nextType),
+                                    { shouldValidate: true }
+                                  );
+                                }}
+                                className="input text-sm w-[78px] shrink-0 !px-2 !py-1.5"
+                              >
+                                <option value="fixed">Fixed</option>
+                                <option value="percentage">%</option>
+                              </select>
+                            )}
+                          />
+                        </div>
+                      </td>
+                      <td className="text-right font-medium tabular-nums whitespace-nowrap">
+                        {(() => {
+                          const item = items[index];
+                          if (!item) return '-';
+                          const t = calculateItemTotals(item);
+                          return formatCurrency(t.taxableValue);
+                        })()}
+                      </td>
+                      <td className="text-right font-semibold text-[var(--color-primary)] tabular-nums whitespace-nowrap">
+                        {(() => {
+                          const item = items[index];
+                          if (!item) return '-';
+                          const t = calculateItemTotals(item);
+                          return formatCurrency(t.totalAmount);
+                        })()}
+                      </td>
+                      <td className="text-center">
+                        <button
+                          type="button"
+                          onClick={() => removeItem(index)}
+                          className="text-[var(--color-charcoal-light)] hover:text-[var(--color-error)] p-1.5 rounded-lg"
+                          disabled={itemFields.length <= 1}
+                          aria-label="Remove item"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        {/* Bill Summary & Full Detailed Bill */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          {/* Detailed Itemized Breakdown & Bill Discount */}
+          <div className="lg:col-span-2 space-y-6">
+            <div className="card">
+              <div className="card-header flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-lg font-semibold text-[var(--color-charcoal)]">
+                    Detailed Bill Preview
+                  </h2>
+                  <p className="text-xs text-[var(--color-charcoal-light)]">
+                    Complete breakdown of every item, weight, rate, charges{isGstBill ? ', discount, and tax' : ', and discount'} selected
+                  </p>
+                </div>
+                <span className="badge-primary">
+                  {billType === 'gst_invoice' ? 'GST Tax Invoice' : 'Rough Estimate'}
+                </span>
+              </div>
+              <div className="card-body p-0">
+                <div className="px-4 py-3 bg-[var(--color-ivory)] border-b border-[var(--color-border-light)] grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  <div className="space-y-0.5">
+                    <p>
+                      <span className="text-[var(--color-charcoal-light)]">Customer:</span>{' '}
+                      <strong className="text-[var(--color-charcoal)]">{customerNameVal || 'Not selected'}</strong>
+                    </p>
+                    <p>
+                      <span className="text-[var(--color-charcoal-light)]">Mobile:</span>{' '}
+                      <span className="font-medium text-[var(--color-charcoal)]">{customerMobileVal || '-'}</span>
+                      {customerPanVal ? ` • PAN: ${customerPanVal}` : ''}
+                      {isGstBill && customerGstinVal ? ` • GSTIN: ${customerGstinVal}` : ''}
+                    </p>
+                  </div>
+                  <div className="sm:text-right space-y-0.5">
+                    <p>
+                      <span className="text-[var(--color-charcoal-light)]">Branch:</span>{' '}
+                      <strong className="text-[var(--color-charcoal)]">{activeBranch?.name || 'Main Branch'}</strong>
+                    </p>
+                    {customerAddressVal && (
+                      <p className="text-[var(--color-charcoal-light)] truncate">Address: {customerAddressVal}</p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="table-container border-0 rounded-none rounded-b-xl">
+                  <table className="table min-w-[780px]">
+                    <thead>
+                      <tr>
+                        <th>#</th>
+                        <th>Item & Specs</th>
+                        <th className="text-right">Weights (g)</th>
+                        <th className="text-right">Metal Value</th>
+                        <th className="text-right">Making</th>
+                        <th className="text-right">Discount</th>
+                        <th className="text-right">{isGstBill ? 'Taxable' : 'Net Amount'}</th>
+                        {isGstBill && <th className="text-right">GST (3%)</th>}
+                        <th className="text-right">Total</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {items.map((item, idx) => {
+                        const t = calculateItemTotals(item);
+                        return (
+                          <tr key={idx}>
+                            <td className="font-medium">{idx + 1}</td>
+                            <td>
+                              <div className="font-medium text-[var(--color-charcoal)]">
+                                {item.category || 'Unspecified'}{' '}
+                                {(item.metal || item.purity) && (
+                                  <span className="text-xs font-normal text-[var(--color-charcoal-light)]">
+                                    ({[item.metal, item.purity].filter(Boolean).join(' ')})
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-xs text-[var(--color-charcoal-light)]">
+                                {item.productCode ? `Code: ${item.productCode}` : 'Custom item'}
+                                {item.huid ? ` • HUID: ${item.huid}` : ''}
+                              </div>
+                            </td>
+                            <td className="text-right text-xs tabular-nums whitespace-nowrap">
+                              <div>Gross: {formatWeight(item.grossWeight || 0)}</div>
+                              <div>Stone: {formatWeight(item.stoneWeight || 0)}</div>
+                              <div className="font-semibold text-[var(--color-charcoal)]">
+                                Net: {formatWeight(Math.max(0, t.netWeight))}
+                              </div>
+                            </td>
+                            <td className="text-right text-xs tabular-nums whitespace-nowrap">
+                              <div className="font-medium text-[var(--color-charcoal)]">
+                                {formatCurrency(t.metalValue)}
+                              </div>
+                              <div className="text-[var(--color-charcoal-light)]">
+                                @ {formatCurrency(item.rate || 0)}/g
+                              </div>
+                            </td>
+                            <td className="text-right text-xs tabular-nums whitespace-nowrap">
+                              <div>{formatCurrency(t.makingAmount)}</div>
+                              <div className="text-[var(--color-charcoal-light)]">
+                                {item.makingType === 'percentage'
+                                  ? `${item.makingCharges || 0}%`
+                                  : 'Fixed'}
+                              </div>
+                            </td>
+                            <td className="text-right text-xs tabular-nums whitespace-nowrap text-[var(--color-error)]">
+                              <div>{t.discountAmount > 0 ? `-${formatCurrency(t.discountAmount)}` : '₹0'}</div>
+                              {t.discountAmount > 0 && (
+                                <div className="text-[var(--color-charcoal-light)]">
+                                  {item.discountType === 'percentage' ? `${item.discount || 0}%` : 'Fixed'}
+                                </div>
+                              )}
+                            </td>
+                            <td className="text-right tabular-nums whitespace-nowrap font-medium">
+                              {formatCurrency(t.taxableValue)}
+                            </td>
+                            {isGstBill && (
+                              <td className="text-right tabular-nums whitespace-nowrap text-xs">
+                                {formatCurrency(t.totalTax)}
+                              </td>
+                            )}
+                            <td className="text-right tabular-nums whitespace-nowrap font-semibold text-[var(--color-primary)]">
+                              {formatCurrency(t.totalAmount)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <div className="card">
+              <div className="card-header">
+                <h2 className="text-lg font-semibold text-[var(--color-charcoal)]">Bill Level Discount</h2>
+              </div>
+              <div className="card-body">
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    max={billDiscountType === 'percentage' ? MAX_DISCOUNT_PERCENT : undefined}
+                    value={Number.isFinite(billDiscount) ? billDiscount : 0}
+                    onChange={(e) =>
+                      setValue(
+                        'billDiscount',
+                        clampDiscountValue(parseFloat(e.target.value) || 0, billDiscountType),
+                        { shouldValidate: true }
+                      )
+                    }
+                    className={cn('input w-32 text-right tabular-nums', errors.billDiscount && 'input-error')}
+                    placeholder="0.00"
+                  />
+                  <select
+                    value={billDiscountType}
+                    onChange={(e) => {
+                      const nextType = e.target.value as 'fixed' | 'percentage';
+                      setValue('billDiscountType', nextType, { shouldValidate: true });
+                      setValue(
+                        'billDiscount',
+                        clampDiscountValue(Number(billDiscount) || 0, nextType),
+                        { shouldValidate: true }
+                      );
+                    }}
+                    className="input w-32"
+                  >
+                    <option value="fixed">Fixed</option>
+                    <option value="percentage">%</option>
+                  </select>
+                </div>
+                {billDiscountType === 'percentage' && (
+                  <p className="text-xs text-[var(--color-charcoal-light)] mt-2">
+                    Maximum {MAX_DISCOUNT_PERCENT}% allowed for percentage discounts.
+                  </p>
+                )}
+                {errors.billDiscount && (
+                  <p className="text-sm text-[var(--color-error)] mt-1">{errors.billDiscount.message}</p>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Detailed Bill Summary Panel */}
+          <div className="lg:col-span-1">
+            <div className="card sticky top-24">
+              <div className="card-header flex items-center justify-between">
+                <h2 className="text-lg font-semibold text-[var(--color-charcoal)]">Bill Summary</h2>
+                <span className="text-xs font-medium text-[var(--color-charcoal-light)]">
+                  {items.length} {items.length === 1 ? 'item' : 'items'}
+                </span>
+              </div>
+              <div className="card-body space-y-3">
+                {/* Itemized Quick Recap */}
+                <div className="space-y-2 pb-3 border-b border-[var(--color-border-light)] max-h-60 overflow-y-auto pr-1">
+                  {items.map((item, idx) => {
+                    const t = calculateItemTotals(item);
+                    return (
+                      <div key={idx} className="p-2.5 rounded-lg bg-[var(--color-ivory)] border border-[var(--color-border-light)] text-xs space-y-1">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="font-semibold text-[var(--color-charcoal)]">
+                            #{idx + 1} {item.category || 'Item'}{' '}
+                            {[item.metal, item.purity].filter(Boolean).length > 0 &&
+                              `(${[item.metal, item.purity].filter(Boolean).join(' ')})`}
+                          </span>
+                          <span className="font-semibold text-[var(--color-primary)] tabular-nums shrink-0">
+                            {formatCurrency(t.totalAmount)}
+                          </span>
+                        </div>
+                        <div className="text-[var(--color-charcoal-light)] flex flex-wrap gap-x-2 gap-y-0.5">
+                          {item.productCode && <span className="font-mono">{item.productCode}</span>}
+                          <span>Net {formatWeight(Math.max(0, t.netWeight))}</span>
+                          <span>@ {formatCurrency(item.rate || 0)}/g</span>
+                          {t.makingAmount > 0 && <span>+ Making {formatCurrency(t.makingAmount)}</span>}
+                          {t.discountAmount > 0 && (
+                            <span className="text-[var(--color-error)]">
+                              - Disc {formatCurrency(t.discountAmount)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Weights & Value Breakdown */}
+                <div className="space-y-1.5 text-xs text-[var(--color-charcoal-light)] pb-3 border-b border-[var(--color-border-light)]">
+                  <div className="flex justify-between">
+                    <span>Total Weights (Gross / Stone / Net)</span>
+                    <span className="font-medium text-[var(--color-charcoal)] tabular-nums">
+                      {formatWeight(totals.totalGrossWeight)} / {formatWeight(totals.totalStoneWeight)} /{' '}
+                      {formatWeight(totals.totalNetWeight)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Metal Value</span>
+                    <span className="font-medium text-[var(--color-charcoal)] tabular-nums">
+                      {formatCurrency(totals.totalMetalValue)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Making Charges</span>
+                    <span className="font-medium text-[var(--color-charcoal)] tabular-nums">
+                      {formatCurrency(totals.totalMakingCharges)}
+                    </span>
+                  </div>
+                  {totals.totalOtherCharges > 0 && (
+                    <div className="flex justify-between">
+                      <span>Other Charges</span>
+                      <span className="font-medium text-[var(--color-charcoal)] tabular-nums">
+                        {formatCurrency(totals.totalOtherCharges)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex justify-between text-sm">
+                  <span className="text-[var(--color-charcoal-light)]">Subtotal</span>
+                  <span className="font-medium tabular-nums">{formatCurrency(totals.subtotal)}</span>
+                </div>
+                {totals.itemDiscountTotal > 0 && (
+                  <div className="flex justify-between text-xs text-[var(--color-error)]">
+                    <span>Item Discounts</span>
+                    <span className="tabular-nums">-{formatCurrency(totals.itemDiscountTotal)}</span>
+                  </div>
+                )}
+                {totals.billDiscountAmount > 0 && (
+                  <div className="flex justify-between text-xs text-[var(--color-error)]">
+                    <span>
+                      Bill Discount{' '}
+                      {billDiscountType === 'percentage'
+                        ? `(${Math.min(MAX_DISCOUNT_PERCENT, Number(billDiscount) || 0)}%)`
+                        : '(Fixed)'}
+                    </span>
+                    <span className="tabular-nums">-{formatCurrency(totals.billDiscountAmount)}</span>
+                  </div>
+                )}
+                <div className="flex justify-between text-sm text-[var(--color-error)]">
+                  <span>Total Discount</span>
+                  <span className="font-medium tabular-nums">-{formatCurrency(totals.totalDiscount)}</span>
+                </div>
+                <div className="flex justify-between text-sm">
+                  <span className="text-[var(--color-charcoal-light)]">{isGstBill ? 'Taxable Value' : 'Net Total'}</span>
+                  <span className="font-medium tabular-nums">{formatCurrency(totals.taxableValue)}</span>
+                </div>
+                {isGstBill && (
+                  <>
+                    <div className="border-t border-[var(--color-border)] pt-3 space-y-1">
+                      <div className="flex justify-between text-sm">
+                        <span className="text-[var(--color-charcoal-light)]">CGST (1.5%)</span>
+                        <span className="tabular-nums">{formatCurrency(totals.cgst)}</span>
+                      </div>
+                      <div className="flex justify-between text-sm">
+                        <span className="text-[var(--color-charcoal-light)]">SGST (1.5%)</span>
+                        <span className="tabular-nums">{formatCurrency(totals.sgst)}</span>
+                      </div>
+                      <div className="flex justify-between text-sm">
+                        <span className="text-[var(--color-charcoal-light)]">IGST (3%)</span>
+                        <span className="tabular-nums">{formatCurrency(totals.igst)}</span>
+                      </div>
+                    </div>
+                    <div className="flex justify-between text-sm font-medium border-t border-[var(--color-border)] pt-3">
+                      <span>Total Tax</span>
+                      <span className="tabular-nums">{formatCurrency(totals.totalTax)}</span>
+                    </div>
+                  </>
+                )}
+                <div className="flex justify-between text-lg font-bold text-[var(--color-primary)] border-t-2 border-[var(--color-border)] pt-3">
+                  <span>Grand Total</span>
+                  <span className="tabular-nums">{formatCurrency(totals.totalAmount)}</span>
+                </div>
+                <p className="text-xs text-[var(--color-charcoal-light)] text-center">
+                  {numberToWords(Math.round(totals.totalAmount))}
+                </p>
+
+                <div className="border-t border-[var(--color-border-light)] pt-3 space-y-1 text-xs">
+                  <div className="flex justify-between">
+                    <span className="text-[var(--color-charcoal-light)]">Paid Amount</span>
+                    <span className="font-semibold text-[var(--color-success)] tabular-nums">
+                      {formatCurrency(totals.paidAmount)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[var(--color-charcoal-light)]">Balance Due</span>
+                    <span
+                      className={cn(
+                        'font-semibold tabular-nums',
+                        totals.balanceDue > 0 ? 'text-[var(--color-error)]' : 'text-[var(--color-success)]'
+                      )}
+                    >
+                      {formatCurrency(Math.max(0, totals.balanceDue))}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Payments Section */}
+        <div className="card">
+          <div className="card-header flex items-center justify-between">
+            <h2 className="text-lg font-semibold text-[var(--color-charcoal)]">Payments</h2>
+            <button
+              type="button"
+              onClick={() => appendPayment({ method: 'cash', amount: 0, reference: '', notes: '' })}
+              className="btn-primary text-sm"
+            >
+              <Plus className="w-4 h-4" />
+              Add Payment
+            </button>
+          </div>
+          <div className="card-body">
+            {paymentFields.length === 0 ? (
+              <p className="text-[var(--color-charcoal-light)] text-center py-4">No payments added yet</p>
+            ) : (
+              <div className="space-y-3">
+                {paymentFields.map((field, index) => (
+                  <div key={field.id} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 p-3 bg-[var(--color-ivory)] rounded-lg items-center">
+                    <div className="lg:col-span-2">
+                      <Controller
+                        name={`payments.${index}.method`}
+                        control={control}
+                        rules={{ required: true }}
+                        render={({ field }) => (
+                          <select {...field} className="input w-full">
+                            {PAYMENT_METHODS.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
+                          </select>
+                        )}
+                      />
+                    </div>
+                    <div className="lg:col-span-2">
+                      <Controller
+                        name={`payments.${index}.amount`}
+                        control={control}
+                        rules={{ required: true, min: 0.01 }}
+                        render={({ field }) => (
+                          <input
+                            type="number"
+                            step="0.01"
+                            value={field.value ?? 0}
+                            onChange={(e) => field.onChange(parseFloat(e.target.value) || 0)}
+                            className="input w-full text-right"
+                            placeholder="0.00"
+                          />
+                        )}
+                      />
+                    </div>
+                    <div className="lg:col-span-3">
+                      <Controller
+                        name={`payments.${index}.reference`}
+                        control={control}
+                        render={({ field }) => (
+                          <input {...field} className="input w-full" placeholder="UTR/Ref #" />
+                        )}
+                      />
+                    </div>
+                    <div className="lg:col-span-4">
+                      <Controller
+                        name={`payments.${index}.notes`}
+                        control={control}
+                        render={({ field }) => (
+                          <input {...field} className="input w-full" placeholder="Notes" />
+                        )}
+                      />
+                    </div>
+                    <div className="lg:col-span-1 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => handleRemovePayment(index)}
+                        className="text-[var(--color-charcoal-light)] hover:text-[var(--color-error)] p-1.5"
+                        aria-label="Remove payment"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Payment Summary */}
+            <div className="mt-4 p-4 bg-[var(--color-cream)] rounded-lg space-y-2">
+              <div className="flex justify-between">
+                <span className="text-[var(--color-charcoal-light)]">Total Amount</span>
+                <span className="font-semibold">{formatCurrency(totals.totalAmount)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[var(--color-charcoal-light)]">Paid Amount</span>
+                <span className="font-semibold text-[var(--color-success)]">{formatCurrency(totals.paidAmount)}</span>
+              </div>
+              <div className="flex justify-between text-lg font-bold border-t border-[var(--color-border)] pt-2">
+                <span>Balance Due</span>
+                <span className={cn(totals.balanceDue > 0 ? 'text-[var(--color-error)]' : 'text-[var(--color-success)]')}>
+                  {formatCurrency(Math.max(0, totals.balanceDue))}
+                </span>
+              </div>
+              {totals.balanceDue > 0 && (
+                <div className="mt-3 pt-3 border-t border-[var(--color-border)] space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-medium text-[var(--color-warning)] flex items-center gap-1.5">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      Remaining balance ({formatCurrency(Math.round(totals.balanceDue))}) will be added to Udhari / Khata
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4 p-4 rounded-lg bg-white border border-[var(--color-border)]">
+                    <div>
+                      <label className="label">
+                        {udhariRepaymentType === 'fixed_date'
+                          ? 'Biyaj % (Flat on Fixed Date)'
+                          : 'Biyaj % (Monthly Interest)'}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step="0.1"
+                        value={udhariInterestRate}
+                        onChange={(e) => setUdhariInterestRate(Math.max(0, parseFloat(e.target.value) || 0))}
+                        className="input text-right tabular-nums"
+                        placeholder="e.g. 2"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="label">Repayment Plan</label>
+                      <select
+                        value={udhariRepaymentType}
+                        onChange={(e) =>
+                          setUdhariRepaymentType(e.target.value as 'fixed_date' | 'monthly_emi')
+                        }
+                        className="input"
+                      >
+                        <option value="fixed_date">Fixed Date</option>
+                        <option value="monthly_emi">Monthly EMI</option>
+                      </select>
+                    </div>
+
+                    {udhariRepaymentType === 'fixed_date' ? (
+                      <div>
+                        <label className="label">Fixed Due Date *</label>
+                        <input
+                          type="date"
+                          value={udhariFixedDate}
+                          onChange={(e) => setUdhariFixedDate(e.target.value)}
+                          className="input"
+                        />
+                      </div>
+                    ) : (
+                      <div>
+                        <label className="label">EMI Duration (Months) *</label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={120}
+                          value={udhariMonths}
+                          onChange={(e) => setUdhariMonths(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                          className="input text-right tabular-nums"
+                          placeholder="e.g. 3"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="p-3 rounded-lg bg-[var(--color-brand-lighter)] border border-[var(--color-border)] flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[var(--color-charcoal)]">
+                      <span>
+                        Principal: <strong className="tabular-nums">{formatCurrency(udhariPreview.principal)}</strong>
+                      </span>
+                      <span>
+                        Biyaj (
+                        {udhariRepaymentType === 'fixed_date'
+                          ? `${udhariPreview.ratePct}%`
+                          : `${udhariPreview.ratePct}%/mo × ${udhariPreview.monthsCount}m`}
+                        ):{' '}
+                        <strong className="tabular-nums text-[var(--color-warning)]">
+                          +{formatCurrency(udhariPreview.interestAmount)}
+                        </strong>
+                      </span>
+                      <span>
+                        Total Udhari Payable:{' '}
+                        <strong className="tabular-nums text-[var(--color-primary)]">
+                          {formatCurrency(udhariPreview.totalPayable)}
+                        </strong>
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 font-medium text-[var(--color-charcoal)]">
+                      {udhariRepaymentType === 'monthly_emi' && (
+                        <span className="badge-primary">
+                          EMI: {formatCurrency(udhariPreview.emiAmount)}/mo × {udhariPreview.monthsCount}m
+                        </span>
+                      )}
+                      {udhariPreview.dueDate && (
+                        <span className="text-[var(--color-charcoal-light)]">
+                          {udhariRepaymentType === 'monthly_emi' ? '1st EMI Due: ' : 'Due Date: '}
+                          <strong className="text-[var(--color-charcoal)]">{formatDate(udhariPreview.dueDate)}</strong>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Notes */}
+        <div className="card">
+          <div className="card-header">
+            <h2 className="text-lg font-semibold text-[var(--color-charcoal)]">Notes</h2>
+          </div>
+          <div className="card-body">
+            <textarea
+              {...register('notes')}
+              className="input"
+              rows={3}
+              placeholder="Additional notes, terms & conditions..."
+            />
+          </div>
+        </div>
+
+        {/* Actions */}
+        <div className="flex flex-wrap gap-3 justify-end pt-4 border-t border-[var(--color-border)]">
+          <button
+            type="button"
+            onClick={resetForm}
+            className="btn-ghost"
+            disabled={isSubmitting}
+          >
+            <RotateCcw className="w-4 h-4" />
+            New Bill
+          </button>
+          <button
+            type="button"
+            onClick={downloadPDF}
+            className="btn-secondary"
+            disabled={isSubmitting || items.length === 0}
+          >
+            <Download className="w-4 h-4" />
+            Download PDF
+          </button>
+          <button
+            type="button"
+            onClick={printBill}
+            className="btn-secondary"
+            disabled={isSubmitting || items.length === 0}
+          >
+            <Printer className="w-4 h-4" />
+            Print
+          </button>
+          <button
+            type="button"
+            onClick={shareWhatsApp}
+            className="btn-secondary"
+            disabled={isSubmitting || items.length === 0}
+          >
+            <Share2 className="w-4 h-4" />
+            WhatsApp
+          </button>
+          {!isFinalized ? (
+            <button
+              type="button"
+              onClick={finalizeBill}
+              className="btn-primary"
+              disabled={isSubmitting || items.length === 0}
+            >
+              <CheckCircle className="w-4 h-4" />
+              Finalize Bill
+            </button>
+          ) : (
+            <button
+              type="submit"
+              className="btn-primary"
+              disabled={isSubmitting}
+            >
+              {isSubmitting ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Saving Bill...
+                </>
+              ) : (
+                <>
+                  <Save className="w-4 h-4" />
+                  Save Bill
+                </>
+              )}
+            </button>
+          )}
+        </div>
+      </form>
+
+      {/* Customer Picker Modal */}
+      {showCustomerModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="bg-white rounded-xl shadow-[var(--shadow-strong)] max-w-2xl w-full max-h-[80vh] flex flex-col">
+            <div className="p-4 border-b border-[var(--color-border)] flex items-center justify-between">
+              <div>
+                <h3 className="text-lg font-heading font-semibold text-[var(--color-charcoal)]">
+                  Find Customer
+                </h3>
+                <p className="text-xs text-[var(--color-charcoal-light)]">
+                  Select an existing customer to auto-fill billing details
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCustomerModal(false)}
+                className="btn-ghost p-1"
+                aria-label="Close customer finder"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-4 border-b border-[var(--color-border)]">
+              <div className="relative">
+                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-charcoal-light)]" />
+                <input
+                  type="search"
+                  autoFocus
+                  value={customerQuery}
+                  onChange={(e) => setCustomerQuery(e.target.value)}
+                  placeholder="Search by name, mobile, city, PAN, or GSTIN..."
+                  className="input pl-10"
+                />
+              </div>
+            </div>
+            <div className="overflow-y-auto p-4 space-y-2">
+              {filteredModalCustomers.length === 0 ? (
+                <div className="text-center py-8 space-y-2">
+                  <p className="text-sm text-[var(--color-charcoal-light)]">
+                    No matching customers found{customerQuery.trim() ? ` for "${customerQuery.trim()}"` : ''}.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setShowCustomerModal(false)}
+                    className="btn-secondary btn-sm"
+                  >
+                    Continue as New Customer
+                  </button>
+                </div>
+              ) : (
+                customerPickerPagination.paginatedItems.map((c) => {
+                  const location = [c.city, c.state].filter(Boolean).join(', ');
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => {
+                        selectCustomerRecord(c);
+                        setShowCustomerModal(false);
+                        setCustomerQuery('');
+                        toast.success(`Customer selected: ${c.name}`);
+                      }}
+                      className="w-full text-left p-3 rounded-lg border border-[var(--color-border)] hover:bg-[var(--color-brand-lighter)] hover:border-[var(--color-antique-gold)] flex items-center justify-between gap-4 transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-semibold text-[var(--color-charcoal)] truncate">
+                          {c.name}
+                        </p>
+                        <p className="text-xs text-[var(--color-charcoal-light)] mt-0.5">
+                          {c.mobile}
+                          {location ? ` • ${location}` : ''}
+                          {c.pan ? ` • PAN: ${c.pan}` : ''}
+                        </p>
+                      </div>
+                      <span className="btn-secondary btn-sm shrink-0">Select</span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+            <Pagination
+              currentPage={customerPickerPagination.currentPage}
+              totalItems={customerPickerPagination.totalItems}
+              pageSize={customerPickerPagination.pageSize}
+              onPageChange={customerPickerPagination.setCurrentPage}
+              itemLabel="customers"
+              compact
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Product Picker Modal */}
+      {showProductModal >= 0 && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="bg-white rounded-lg shadow-[var(--shadow-strong)] max-w-2xl w-full max-h-[80vh] flex flex-col">
+            <div className="p-4 border-b border-[var(--color-border)] flex items-center justify-between">
+              <h3 className="text-lg font-heading font-semibold text-[var(--color-charcoal)]">
+                Select Product from Inventory
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowProductModal(-1)}
+                className="btn-ghost p-1"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-4 border-b border-[var(--color-border)]">
+              <input
+                type="search"
+                value={productQuery}
+                onChange={(e) => setProductQuery(e.target.value)}
+                placeholder="Search by code, name, purity..."
+                className="input"
+              />
+            </div>
+            <div className="overflow-y-auto p-4 space-y-2">
+              {productPickerPagination.paginatedItems.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => {
+                      handleProductSearch(showProductModal, p.code);
+                      setShowProductModal(-1);
+                      setProductQuery('');
+                    }}
+                    className="w-full text-left p-3 rounded-lg border border-[var(--color-border)] hover:bg-[var(--color-ivory)] flex items-center justify-between gap-4"
+                  >
+                    <div>
+                      <p className="font-medium text-[var(--color-charcoal)]">
+                        {p.code} — {p.name}
+                      </p>
+                      <p className="text-xs text-[var(--color-charcoal-light)]">
+                        {p.category} • {p.metal.toUpperCase()} {p.purity} • Net {formatWeight(p.netWeight)}
+                      </p>
+                    </div>
+                    <span className="badge-primary flex-shrink-0">{p.status}</span>
+                  </button>
+                ))}
+            </div>
+            <Pagination
+              currentPage={productPickerPagination.currentPage}
+              totalItems={productPickerPagination.totalItems}
+              pageSize={productPickerPagination.pageSize}
+              onPageChange={productPickerPagination.setCurrentPage}
+              itemLabel="products"
+              compact
+            />
+          </div>
+        </div>
+      )}
+      {/* New Customer Modal */}
+      {showNewCustomerModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-4">
+          <div className="bg-white rounded-xl shadow-[var(--shadow-strong)] max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+            <form onSubmit={custHandleSubmit(handleCreateCustomer)} className="flex flex-col min-h-0 max-h-[90vh]">
+              <div className="flex items-center justify-between border-b border-[var(--color-border)] px-4 sm:px-6 py-4 shrink-0">
+                <h2 className="text-xl font-heading font-semibold text-[var(--color-charcoal)]">
+                  New Customer
+                </h2>
+                <button
+                  type="button"
+                  disabled={savingCustomer}
+                  onClick={() => setShowNewCustomerModal(false)}
+                  className="text-[var(--color-charcoal-light)] hover:text-[var(--color-error)] p-1"
+                  aria-label="Close new customer form"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="px-4 sm:px-6 py-5 overflow-y-auto flex-1 min-h-0">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="sm:col-span-2">
+                    <label className="label">Name *</label>
+                    <input
+                      {...custRegister('name', { required: 'Name is required' })}
+                      className={cn('input', custErrors.name && 'input-error')}
+                      placeholder="Customer full name"
+                    />
+                    {custErrors.name && (
+                      <p className="text-sm text-[var(--color-error)] mt-1">{custErrors.name.message}</p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="label">Mobile *</label>
+                    <input
+                      {...custRegister('mobile', {
+                        required: 'Mobile is required',
+                        minLength: { value: 10, message: 'Invalid mobile' },
+                      })}
+                      className={cn('input', custErrors.mobile && 'input-error')}
+                      placeholder="9876543210"
+                    />
+                    {custErrors.mobile && (
+                      <p className="text-sm text-[var(--color-error)] mt-1">{custErrors.mobile.message}</p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="label">Email</label>
+                    <input
+                      {...custRegister('email', {
+                        pattern: { value: /^[^\s@]+@[^\s@]+\.[^\s@]+$/, message: 'Invalid email' },
+                      })}
+                      className={cn('input', custErrors.email && 'input-error')}
+                      placeholder="customer@email.com"
+                    />
+                    {custErrors.email && (
+                      <p className="text-sm text-[var(--color-error)] mt-1">{custErrors.email.message}</p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="label">PAN</label>
+                    <input {...custRegister('pan')} className="input" placeholder="ABCDE1234F" />
+                  </div>
+                  <div>
+                    <label className="label">Aadhaar (Masked)</label>
+                    <input {...custRegister('aadhaar')} className="input" placeholder="XXXX XXXX 1234" />
+                  </div>
+                  <div>
+                    <label className="label">GSTIN</label>
+                    <input {...custRegister('gstin')} className="input" placeholder="27ABCDE1234F1Z5" />
+                  </div>
+                  <div>
+                    <label className="label">Branch</label>
+                    <select {...custRegister('originatingBranchId')} className="input">
+                      {branches.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="label">Address</label>
+                    <textarea {...custRegister('address')} className="input" rows={2} placeholder="Full address" />
+                  </div>
+                  <div>
+                    <label className="label">City</label>
+                    <input {...custRegister('city')} className="input" placeholder="Mumbai" />
+                  </div>
+                  <div>
+                    <label className="label">State</label>
+                    <input {...custRegister('state')} className="input" placeholder="Maharashtra" />
+                  </div>
+                  <div>
+                    <label className="label">Pincode</label>
+                    <input {...custRegister('pincode')} className="input" placeholder="400001" />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="label">Notes</label>
+                    <textarea {...custRegister('notes')} className="input" rows={3} placeholder="Additional notes..." />
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap justify-end gap-3 border-t border-[var(--color-border)] bg-[var(--color-ivory)]/60 px-4 sm:px-6 py-3.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={savingCustomer}
+                  onClick={() => setShowNewCustomerModal(false)}
+                  className="btn-secondary"
+                >
+                  Cancel
+                </button>
+                <button type="submit" disabled={savingCustomer} className="btn-primary">
+                  {savingCustomer ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Creating...
+                    </>
+                  ) : (
+                    'Create Customer'
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </MainLayout>
+  );
+}

@@ -1,0 +1,213 @@
+// Firestore Security Rules for Jewellery Store ERP
+// Deploy with: firebase deploy --only firestore:rules
+
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Helper functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner() {
+      return isAuthenticated() && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'owner';
+    }
+
+    function hasBranchAccess(branchId) {
+      return isAuthenticated() && branchId in get(/databases/$(database)/documents/users/$(request.auth.uid)).data.branchIds;
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    // Shops - Authenticated users can read, owner can write
+    match /shops/{shopId} {
+      allow read, list: if isAuthenticated();
+      allow write: if isOwner();
+    }
+
+    // Settings - Authenticated users can read, owner can write
+    match /settings/{settingId} {
+      allow read, list: if isAuthenticated();
+      allow write: if isOwner();
+    }
+
+    // Branches - Owner can read all, staff can read assigned branches
+    match /branches/{branchId} {
+      allow read: if isAuthenticated() && (isOwner() || hasBranchAccess(branchId));
+      allow write: if isOwner();
+      allow list: if isAuthenticated() && isOwner();
+    }
+
+    // Users - Owner can manage all, authenticated users can read/initialize own profile on first sign-in
+    match /users/{userId} {
+      allow read: if isAuthenticated() && (isOwner() || request.auth.uid == userId);
+      allow create: if isAuthenticated() && request.auth.uid == userId;
+      allow update: if isOwner() || (isAuthenticated() && request.auth.uid == userId);
+      allow delete: if isOwner();
+      allow list: if isOwner() || isAuthenticated();
+    }
+
+    // Customers - Authenticated users with branch access can read/write
+    match /customers/{customerId} {
+      allow read: if isAuthenticated() && hasBranchAccess(resource.data.originatingBranchId);
+      allow write: if isAuthenticated() && hasBranchAccess(resource.data.originatingBranchId);
+      allow list: if isAuthenticated();
+    }
+
+    // Products - Branch-scoped access
+    match /products/{productId} {
+      allow read: if isAuthenticated() && hasBranchAccess(resource.data.currentBranchId);
+      allow write: if isAuthenticated() && hasBranchAccess(resource.data.currentBranchId) && isOwner();
+      allow list: if isAuthenticated();
+    }
+
+    // Stock Movements - Immutable append-only for most, owner can write
+    match /stockMovements/{movementId} {
+      allow read: if isAuthenticated() && (
+        hasBranchAccess(resource.data.fromBranchId) || hasBranchAccess(resource.data.toBranchId)
+      );
+      allow create: if isAuthenticated() && isOwner();
+      allow update, delete: if false; // Immutable - use compensating entries
+      allow list: if isAuthenticated();
+    }
+
+    // Karigars - Branch-scoped
+    match /karigars/{karigarId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated() && isOwner();
+      allow list: if isAuthenticated();
+    }
+
+    // Bills - Branch-scoped, immutable when finalized
+    match /bills/{billId} {
+      allow read: if isAuthenticated() && hasBranchAccess(resource.data.branchId);
+      allow create: if isAuthenticated() && hasBranchAccess(request.resource.data.branchId) && isOwner();
+      allow update: if isAuthenticated() && hasBranchAccess(resource.data.branchId) && isOwner() && resource.data.status != 'finalized';
+      allow delete: if false;
+      allow list: if isAuthenticated();
+    }
+
+    // Bill Items - Same as bills
+    match /billItems/{itemId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated() && isOwner();
+      allow list: if isAuthenticated();
+    }
+
+    // Payments - Branch-scoped
+    match /payments/{paymentId} {
+      allow read: if isAuthenticated() && hasBranchAccess(resource.data.branchId);
+      allow create: if isAuthenticated() && hasBranchAccess(request.resource.data.branchId) && isOwner();
+      allow update, delete: if false; // Immutable - use reversal entries
+      allow list: if isAuthenticated();
+    }
+
+    // Payment Allocations
+    match /paymentAllocations/{allocationId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated() && isOwner();
+      allow list: if isAuthenticated();
+    }
+
+    // Customer Ledger - Append-only
+    match /customerLedger/{entryId} {
+      allow read: if isAuthenticated() && hasBranchAccess(get(/databases/$(database)/documents/customers/$(resource.data.customerId)).data.originatingBranchId);
+      allow create: if isAuthenticated() && isOwner();
+      allow update, delete: if false;
+      allow list: if isAuthenticated();
+    }
+
+    // Gold Rates - Branch-scoped
+    match /goldRates/{rateId} {
+      allow read: if isAuthenticated() && (resource.data.branchId == null || hasBranchAccess(resource.data.branchId));
+      allow write: if isAuthenticated() && isOwner();
+      allow list: if isAuthenticated();
+    }
+
+    // Kitty Schemes - Branch-scoped
+    match /kittySchemes/{schemeId} {
+      allow read: if isAuthenticated() && hasBranchAccess(resource.data.branchId);
+      allow write: if isAuthenticated() && hasBranchAccess(resource.data.branchId) && isOwner();
+      allow list: if isAuthenticated();
+    }
+
+    // Kitty Members
+    match /kittyMembers/{memberId} {
+      allow read: if isAuthenticated() && hasBranchAccess(get(/databases/$(database)/documents/kittySchemes/$(resource.data.schemeId)).data.branchId);
+      allow write: if isAuthenticated() && isOwner();
+      allow list: if isAuthenticated();
+    }
+
+    // Kitty Transactions
+    match /kittyTransactions/{transactionId} {
+      allow read: if isAuthenticated() && hasBranchAccess(get(/databases/$(database)/documents/kittySchemes/$(resource.data.schemeId)).data.branchId);
+      allow create: if isAuthenticated() && isOwner();
+      allow update, delete: if false;
+      allow list: if isAuthenticated();
+    }
+
+    // Girvi Records
+    match /girviRecords/{recordId} {
+      allow read: if isAuthenticated() && hasBranchAccess(resource.data.branchId);
+      allow write: if isAuthenticated() && hasBranchAccess(resource.data.branchId) && isOwner();
+      allow list: if isAuthenticated();
+    }
+
+    // Girvi Transactions
+    match /girviTransactions/{transactionId} {
+      allow read: if isAuthenticated() && hasBranchAccess(get(/databases/$(database)/documents/girviRecords/$(resource.data.recordId)).data.branchId);
+      allow create: if isAuthenticated() && isOwner();
+      allow update, delete: if false;
+      allow list: if isAuthenticated();
+    }
+
+    // Orders
+    match /orders/{orderId} {
+      allow read: if isAuthenticated() && hasBranchAccess(resource.data.branchId);
+      allow write: if isAuthenticated() && hasBranchAccess(resource.data.branchId) && isOwner();
+      allow list: if isAuthenticated();
+    }
+
+    // Repairs
+    match /repairs/{repairId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated() && isOwner();
+      allow list: if isAuthenticated();
+    }
+
+    // Order Items
+    match /orderItems/{itemId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated() && isOwner();
+      allow list: if isAuthenticated();
+    }
+
+    // Notifications
+    match /notifications/{notificationId} {
+      allow read: if isAuthenticated() && (resource.data.branchId == null || hasBranchAccess(resource.data.branchId));
+      allow write: if isAuthenticated() && isOwner();
+      allow list: if isAuthenticated();
+    }
+
+    // Audit Logs - Owner only
+    match /auditLogs/{logId} {
+      allow read: if isOwner();
+      allow write: if false; // Written by backend only
+      allow list: if isOwner();
+    }
+
+    // Number Sequences - Owner only
+    match /numberSequences/{sequenceId} {
+      allow read: if isOwner();
+      allow write: if isOwner();
+      allow list: if isOwner();
+    }
+
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

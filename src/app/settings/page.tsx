@@ -1,0 +1,707 @@
+// Settings Page - Firestore-backed Branches, Shop, Tax, and Numbering Settings
+'use client';
+
+import React, { useEffect, useState } from 'react';
+import { MainLayout } from '@/components/layout/MainLayout';
+import { useForm } from 'react-hook-form';
+import {
+  Building2,
+  Store,
+  CreditCard,
+  Hash,
+  AlertTriangle,
+  Edit,
+  Trash2,
+  Plus,
+  Save,
+  FileText,
+  ClipboardList,
+  Coins,
+  Gavel,
+  X,
+  Loader2,
+} from 'lucide-react';
+import { toast } from 'react-hot-toast';
+import { cn } from '@/utils/cn';
+import { Branch, NumberSequence } from '@/types';
+import { useAuth } from '@/context/AuthContext';
+import { useConfirm } from '@/context/ConfirmContext';
+import { addDocument, deleteDocument, fetchCollection, fetchDoc, saveDocument, updateDocument } from '@/lib/firestore-helpers';
+import { Pagination, usePagination } from '@/components/ui/Pagination';
+
+const STATES = [
+  { code: '07', name: 'Delhi' },
+  { code: '24', name: 'Gujarat' },
+  { code: '27', name: 'Maharashtra' },
+  { code: '29', name: 'Karnataka' },
+  { code: '33', name: 'Tamil Nadu' },
+  { code: '36', name: 'Telangana' },
+];
+
+interface ShopForm {
+  name: string;
+  website?: string;
+  address: string;
+  phone: string;
+  email: string;
+  bankDetails?: {
+    bankName?: string;
+    accountNumber?: string;
+    ifsc?: string;
+    branch?: string;
+    upiId?: string;
+  };
+  invoiceFooter?: string;
+  terms?: string;
+}
+
+interface TaxForm {
+  gstRates: {
+    gold: { cgst: number; sgst: number; igst: number };
+    silver: { cgst: number; sgst: number; igst: number };
+    diamond: { cgst: number; sgst: number; igst: number };
+    making: { cgst: number; sgst: number; igst: number };
+  };
+  placeOfSupply: string;
+}
+
+export default function SettingsPage() {
+  const { dataReady, refreshBranches } = useAuth();
+  const { confirm } = useConfirm();
+  const [loading, setLoading] = useState(true);
+  const [savingBranch, setSavingBranch] = useState(false);
+  const [deletingBranchId, setDeletingBranchId] = useState<string | null>(null);
+  const [savingShop, setSavingShop] = useState(false);
+  const [savingTax, setSavingTax] = useState(false);
+
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [sequences, setSequences] = useState<NumberSequence[]>([]);
+  const branchesPagination = usePagination(branches, 10);
+  const sequencesPagination = usePagination(sequences, 10);
+
+  const [activeTab, setActiveTab] = useState<'branches' | 'shop' | 'tax' | 'numbering'>('branches');
+  const [showBranchModal, setShowBranchModal] = useState(false);
+  const [editingBranch, setEditingBranch] = useState<Branch | null>(null);
+
+  const {
+    register: branchRegister,
+    handleSubmit: branchHandleSubmit,
+    reset: branchReset,
+    formState: { errors: branchErrors },
+  } = useForm<Partial<Branch>>({
+    defaultValues: {
+      name: '',
+      address: '',
+      city: '',
+      state: 'Maharashtra',
+      stateCode: '27',
+      phone: '',
+      email: '',
+      gstin: '',
+      invoicePrefix: 'GST',
+      estimatePrefix: 'EST',
+      isActive: true,
+    },
+  });
+
+  const { register: shopRegister, handleSubmit: shopHandleSubmit, reset: shopReset } = useForm<ShopForm>();
+  const { register: taxRegister, handleSubmit: taxHandleSubmit, reset: taxReset } = useForm<TaxForm>();
+
+  const loadSettingsData = async () => {
+    setLoading(true);
+    try {
+      const [branchData, seqData, shopDoc, taxDoc] = await Promise.all([
+        fetchCollection<Branch>('branches'),
+        fetchCollection<NumberSequence>('numberSequences'),
+        fetchDoc<ShopForm>('shops', 'shop_1'),
+        fetchDoc<TaxForm>('settings', 'tax_config'),
+      ]);
+      setBranches(branchData);
+      setSequences(seqData);
+      if (shopDoc) shopReset(shopDoc);
+      if (taxDoc) taxReset(taxDoc);
+    } catch {
+      toast.error('Failed to load settings');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!dataReady) return;
+    loadSettingsData();
+  }, [dataReady]);
+
+  const handleNewBranch = () => {
+    setEditingBranch(null);
+    branchReset({
+      name: '',
+      address: '',
+      city: '',
+      state: 'Maharashtra',
+      stateCode: '27',
+      phone: '',
+      email: '',
+      gstin: '',
+      invoicePrefix: 'GST',
+      estimatePrefix: 'EST',
+      isActive: true,
+    });
+    setShowBranchModal(true);
+  };
+
+  const handleEditBranch = (branch: Branch) => {
+    setEditingBranch(branch);
+    branchReset(branch);
+    setShowBranchModal(true);
+  };
+
+  const onBranchSubmit = async (data: Partial<Branch>) => {
+    if (savingBranch) return;
+    const ok = await confirm({
+      title: editingBranch ? 'Confirm Update Branch' : 'Confirm Create Branch',
+      message: editingBranch
+        ? `Save changes to branch "${data.name}"?`
+        : `Create new branch "${data.name}"?`,
+      confirmLabel: editingBranch ? 'Update Branch' : 'Create Branch',
+    });
+    if (!ok) return;
+    setSavingBranch(true);
+    try {
+      const now = new Date();
+      if (editingBranch) {
+        await updateDocument('branches', editingBranch.id, { ...data, updatedAt: now });
+        toast.success('Branch updated!');
+      } else {
+        await addDocument('branches', { ...data, createdAt: now, updatedAt: now });
+        toast.success('Branch created!');
+      }
+      setShowBranchModal(false);
+      setEditingBranch(null);
+      await loadSettingsData();
+      await refreshBranches();
+    } catch {
+      toast.error('Failed to save branch');
+    } finally {
+      setSavingBranch(false);
+    }
+  };
+
+  const isMainBranch = (branch: Branch) =>
+    branch.id === 'branch_1' || branch.name.trim().toLowerCase().startsWith('main branch');
+
+  const handleDeleteBranch = async (branch: Branch) => {
+    if (deletingBranchId) return;
+    if (isMainBranch(branch)) {
+      toast.error('Main Branch cannot be deleted');
+      return;
+    }
+    if (branches.length <= 1) {
+      toast.error('At least one branch must remain');
+      return;
+    }
+    const ok = await confirm({
+      title: 'Delete Branch',
+      message: `Are you sure you want to delete "${branch.name}"? This action cannot be undone.`,
+      confirmLabel: 'Delete Branch',
+      variant: 'danger',
+    });
+    if (!ok) return;
+    setDeletingBranchId(branch.id);
+    try {
+      await deleteDocument('branches', branch.id);
+      toast.success(`Branch "${branch.name}" deleted`);
+      await loadSettingsData();
+      await refreshBranches();
+    } catch {
+      toast.error('Failed to delete branch');
+    } finally {
+      setDeletingBranchId(null);
+    }
+  };
+
+  const onShopSubmit = async (data: ShopForm) => {
+    if (savingShop) return;
+    const ok = await confirm({
+      title: 'Confirm Save Shop Details',
+      message: `Update shop details for "${data.name}"?`,
+      confirmLabel: 'Save Shop Details',
+    });
+    if (!ok) return;
+    setSavingShop(true);
+    try {
+      await saveDocument('shops', 'shop_1', { ...data, updatedAt: new Date() });
+      toast.success('Shop details saved!');
+    } catch {
+      toast.error('Failed to save shop details');
+    } finally {
+      setSavingShop(false);
+    }
+  };
+
+  const onTaxSubmit = async (data: TaxForm) => {
+    if (savingTax) return;
+    const ok = await confirm({
+      title: 'Confirm Save Tax Configuration',
+      message: 'Save updated GST & tax configuration?',
+      confirmLabel: 'Save Tax Configuration',
+    });
+    if (!ok) return;
+    setSavingTax(true);
+    try {
+      await saveDocument('settings', 'tax_config', { ...data, updatedAt: new Date() });
+      toast.success('Tax configuration saved!');
+    } catch {
+      toast.error('Failed to save tax configuration');
+    } finally {
+      setSavingTax(false);
+    }
+  };
+
+  return (
+    <MainLayout pageLoading={loading} loadingLabel="Settings">
+      <div className="space-y-6">
+        <div>
+          <h1 className="text-2xl lg:text-3xl font-heading font-semibold text-[var(--color-charcoal)]">
+            Settings
+          </h1>
+          <p className="text-[var(--color-charcoal-light)] mt-1">
+            Configure branches, shop details, tax, and numbering series
+          </p>
+        </div>
+
+        <div className="card">
+          <div className="border-b border-[var(--color-border)]">
+            <nav className="flex gap-1 px-4 overflow-x-auto" role="tablist">
+              {[
+                { id: 'branches', label: 'Branches', icon: Building2 },
+                { id: 'shop', label: 'Shop Details', icon: Store },
+                { id: 'tax', label: 'Tax & GST', icon: CreditCard },
+                { id: 'numbering', label: 'Numbering Series', icon: Hash },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  onClick={() => setActiveTab(tab.id as typeof activeTab)}
+                  className={cn(
+                    'flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 -mb-px transition-all whitespace-nowrap',
+                    activeTab === tab.id
+                      ? 'border-[var(--color-primary)] text-[var(--color-primary)]'
+                      : 'border-transparent text-[var(--color-charcoal-light)] hover:text-[var(--color-charcoal)]'
+                  )}
+                  role="tab"
+                  aria-selected={activeTab === tab.id}
+                >
+                  <tab.icon className="w-4 h-4" />
+                  {tab.label}
+                </button>
+              ))}
+            </nav>
+          </div>
+
+          <div className="card-body p-0">
+            {loading ? (
+              <div className="py-12 flex items-center justify-center gap-2 text-[var(--color-charcoal-light)]">
+                <Loader2 className="w-5 h-5 animate-spin text-[var(--color-antique-gold)]" />
+                <span>Loading settings...</span>
+              </div>
+            ) : (
+              <>
+                {activeTab === 'branches' && (
+                  <div className="p-6 space-y-6">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <h2 className="text-lg font-semibold text-[var(--color-charcoal)]">Branch Management</h2>
+                      <button onClick={handleNewBranch} className="btn-primary">
+                        <Plus className="w-4 h-4" />
+                        Add Branch
+                      </button>
+                    </div>
+
+                    <div className="table-container">
+                      <table className="table">
+                        <thead>
+                          <tr>
+                            <th>Branch Name</th>
+                            <th>Address</th>
+                            <th>City / State</th>
+                            <th>Contact</th>
+                            <th>GSTIN</th>
+                            <th>Prefixes</th>
+                            <th>Status</th>
+                            <th>Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {branchesPagination.paginatedItems.map((branch) => (
+                            <tr key={branch.id}>
+                              <td className="font-medium">{branch.name}</td>
+                              <td>{branch.address}</td>
+                              <td>
+                                {branch.city}, {branch.state}
+                              </td>
+                              <td>
+                                <div className="text-sm">{branch.phone}</div>
+                                <div className="text-xs text-[var(--color-charcoal-light)]">{branch.email}</div>
+                              </td>
+                              <td className="font-mono text-sm">{branch.gstin}</td>
+                              <td>
+                                <span className="badge-primary">{branch.invoicePrefix}</span>
+                                <span className="badge-primary ml-1">{branch.estimatePrefix}</span>
+                              </td>
+                              <td>
+                                {branch.isActive ? (
+                                  <span className="badge-success">Active</span>
+                                ) : (
+                                  <span className="badge-neutral">Inactive</span>
+                                )}
+                              </td>
+                              <td>
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    onClick={() => handleEditBranch(branch)}
+                                    disabled={deletingBranchId === branch.id}
+                                    className="btn-ghost p-1.5"
+                                    aria-label="Edit branch"
+                                    title="Edit branch"
+                                  >
+                                    <Edit className="w-4 h-4" />
+                                  </button>
+                                  <button
+                                    onClick={() => handleDeleteBranch(branch)}
+                                    disabled={deletingBranchId === branch.id || isMainBranch(branch) || branches.length <= 1}
+                                    className="btn-ghost p-1.5 text-[var(--color-error)] hover:bg-red-50 disabled:opacity-40"
+                                    aria-label="Delete branch"
+                                    title={
+                                      isMainBranch(branch)
+                                        ? 'Main Branch cannot be deleted'
+                                        : branches.length <= 1
+                                        ? 'At least one branch is required'
+                                        : 'Delete branch'
+                                    }
+                                  >
+                                    {deletingBranchId === branch.id ? (
+                                      <Loader2 className="w-4 h-4 animate-spin" />
+                                    ) : (
+                                      <Trash2 className="w-4 h-4" />
+                                    )}
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                      <Pagination
+                        currentPage={branchesPagination.currentPage}
+                        totalItems={branchesPagination.totalItems}
+                        pageSize={branchesPagination.pageSize}
+                        onPageChange={branchesPagination.setCurrentPage}
+                        onPageSizeChange={branchesPagination.setPageSize}
+                        itemLabel="branches"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {activeTab === 'shop' && (
+                  <form onSubmit={shopHandleSubmit(onShopSubmit)} className="p-6 space-y-6 max-w-3xl">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="label">Shop Name *</label>
+                        <input {...shopRegister('name')} className="input" />
+                      </div>
+                      <div>
+                        <label className="label">Website</label>
+                        <input {...shopRegister('website')} className="input" />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="label">Address *</label>
+                        <textarea {...shopRegister('address')} className="input" rows={2} />
+                      </div>
+                      <div>
+                        <label className="label">Phone</label>
+                        <input {...shopRegister('phone')} className="input" />
+                      </div>
+                      <div>
+                        <label className="label">Email</label>
+                        <input {...shopRegister('email')} className="input" type="email" />
+                      </div>
+                      <div>
+                        <label className="label">Bank Name</label>
+                        <input {...shopRegister('bankDetails.bankName')} className="input" />
+                      </div>
+                      <div>
+                        <label className="label">Account Number</label>
+                        <input {...shopRegister('bankDetails.accountNumber')} className="input" />
+                      </div>
+                      <div>
+                        <label className="label">IFSC</label>
+                        <input {...shopRegister('bankDetails.ifsc')} className="input" />
+                      </div>
+                      <div>
+                        <label className="label">UPI ID</label>
+                        <input {...shopRegister('bankDetails.upiId')} className="input" />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="label">Invoice Footer</label>
+                        <textarea {...shopRegister('invoiceFooter')} className="input" rows={2} />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="label">Terms & Conditions</label>
+                        <textarea {...shopRegister('terms')} className="input" rows={3} />
+                      </div>
+                    </div>
+                    <div className="flex justify-end">
+                      <button type="submit" disabled={savingShop} className="btn-primary">
+                        {savingShop ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                        {savingShop ? 'Saving...' : 'Save Shop Details'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {activeTab === 'tax' && (
+                  <form onSubmit={taxHandleSubmit(onTaxSubmit)} className="p-6 space-y-6 max-w-4xl">
+                    {[
+                      { category: 'Gold Jewellery', key: 'gold' as const, hsn: '7113' },
+                      { category: 'Silver Jewellery', key: 'silver' as const, hsn: '7113' },
+                      { category: 'Diamond Jewellery', key: 'diamond' as const, hsn: '7102' },
+                      { category: 'Making Charges', key: 'making' as const, hsn: '9988' },
+                    ].map((item) => (
+                      <div key={item.key} className="card p-4">
+                        <div className="mb-3">
+                          <h3 className="font-semibold text-[var(--color-charcoal)]">{item.category}</h3>
+                          <p className="text-sm text-[var(--color-charcoal-light)]">HSN: {item.hsn}</p>
+                        </div>
+                        <div className="grid grid-cols-3 gap-4">
+                          <div>
+                            <label className="label">CGST (%)</label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              {...taxRegister(`gstRates.${item.key}.cgst`, { valueAsNumber: true })}
+                              className="input"
+                            />
+                          </div>
+                          <div>
+                            <label className="label">SGST (%)</label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              {...taxRegister(`gstRates.${item.key}.sgst`, { valueAsNumber: true })}
+                              className="input"
+                            />
+                          </div>
+                          <div>
+                            <label className="label">IGST (%)</label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              {...taxRegister(`gstRates.${item.key}.igst`, { valueAsNumber: true })}
+                              className="input"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                    <div className="max-w-sm">
+                      <label className="label">Place of Supply State Code</label>
+                      <select {...taxRegister('placeOfSupply')} className="input">
+                        {STATES.map((s) => (
+                          <option key={s.code} value={s.code}>
+                            {s.code} - {s.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="p-4 bg-amber-50 border border-amber-200 rounded-lg flex items-start gap-2">
+                      <AlertTriangle className="w-5 h-5 text-[var(--color-warning)] flex-shrink-0 mt-0.5" />
+                      <p className="text-sm text-[var(--color-charcoal-light)]">
+                        Verify GST rates with your tax advisor before finalizing invoices.
+                      </p>
+                    </div>
+                    <div className="flex justify-end">
+                      <button type="submit" disabled={savingTax} className="btn-primary">
+                        {savingTax ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                        {savingTax ? 'Saving...' : 'Save Tax Configuration'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {activeTab === 'numbering' && (
+                  <div className="p-6 space-y-4 max-w-3xl">
+                    <h2 className="text-lg font-semibold text-[var(--color-charcoal)]">
+                      Document Numbering Series
+                    </h2>
+                    <div className="table-container">
+                      <table className="table">
+                        <thead>
+                          <tr>
+                            <th>Branch</th>
+                            <th>Series</th>
+                            <th>Prefix</th>
+                            <th className="text-right">Last Number</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {sequencesPagination.paginatedItems.map((seq) => {
+                            const iconMap: Record<string, React.ComponentType<{ className?: string }>> = {
+                              gst_invoice: FileText,
+                              rough_estimate: FileText,
+                              order: ClipboardList,
+                              kitty_token: Coins,
+                              girvi: Gavel,
+                              payment: CreditCard,
+                            };
+                            const Icon = iconMap[seq.series] || FileText;
+                            return (
+                              <tr key={seq.id}>
+                                <td>{branches.find((b) => b.id === seq.branchId)?.name || seq.branchId}</td>
+                                <td>
+                                  <div className="flex items-center gap-2 font-medium">
+                                    <Icon className="w-4 h-4 text-[var(--color-primary)] shrink-0" />
+                                    <span>{seq.series}</span>
+                                  </div>
+                                </td>
+                                <td className="font-mono">{seq.prefix}</td>
+                                <td className="text-right font-mono font-semibold">{seq.lastNumber}</td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                      <Pagination
+                        currentPage={sequencesPagination.currentPage}
+                        totalItems={sequencesPagination.totalItems}
+                        pageSize={sequencesPagination.pageSize}
+                        onPageChange={sequencesPagination.setCurrentPage}
+                        onPageSizeChange={sequencesPagination.setPageSize}
+                        itemLabel="series"
+                      />
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+
+        {showBranchModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+            <div className="bg-white rounded-lg shadow-[var(--shadow-strong)] max-w-2xl w-full max-h-[90vh] overflow-y-auto">
+              <form onSubmit={branchHandleSubmit(onBranchSubmit)} className="p-6 space-y-4">
+                <div className="flex items-center justify-between border-b border-[var(--color-border)] pb-4">
+                  <h2 className="text-xl font-heading font-semibold text-[var(--color-charcoal)]">
+                    {editingBranch ? 'Edit Branch' : 'Add New Branch'}
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowBranchModal(false);
+                      setEditingBranch(null);
+                    }}
+                    className="text-[var(--color-charcoal-light)] hover:text-[var(--color-error)]"
+                  >
+                    <X className="w-6 h-6" />
+                  </button>
+                </div>
+
+                <div className="space-y-4">
+                  <div>
+                    <label className="label">Branch Name *</label>
+                    <input
+                      {...branchRegister('name', { required: 'Branch name is required' })}
+                      className={cn('input', branchErrors.name && 'input-error')}
+                    />
+                  </div>
+                  <div>
+                    <label className="label">Address *</label>
+                    <textarea {...branchRegister('address', { required: true })} className="input" rows={2} />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                      <label className="label">City *</label>
+                      <input {...branchRegister('city', { required: true })} className="input" />
+                    </div>
+                    <div>
+                      <label className="label">State *</label>
+                      <select {...branchRegister('state', { required: true })} className="input">
+                        {STATES.map((s) => (
+                          <option key={s.code} value={s.name}>
+                            {s.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="label">State Code *</label>
+                      <input {...branchRegister('stateCode', { required: true })} className="input font-mono" />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="label">Phone</label>
+                      <input {...branchRegister('phone')} className="input" />
+                    </div>
+                    <div>
+                      <label className="label">Email</label>
+                      <input {...branchRegister('email')} className="input" type="email" />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="label">GSTIN</label>
+                    <input {...branchRegister('gstin')} className="input font-mono" />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="label">Invoice Prefix</label>
+                      <input {...branchRegister('invoicePrefix')} className="input font-mono" />
+                    </div>
+                    <div>
+                      <label className="label">Estimate Prefix</label>
+                      <input {...branchRegister('estimatePrefix')} className="input font-mono" />
+                    </div>
+                  </div>
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      {...branchRegister('isActive')}
+                      className="w-4 h-4 text-[var(--color-primary)] border-[var(--color-border)] rounded"
+                    />
+                    <span className="text-sm text-[var(--color-charcoal)]">Active Branch</span>
+                  </label>
+                </div>
+
+                <div className="flex justify-end gap-3 border-t border-[var(--color-border)] pt-4">
+                  <button
+                    type="button"
+                    disabled={savingBranch}
+                    onClick={() => {
+                      setShowBranchModal(false);
+                      setEditingBranch(null);
+                    }}
+                    className="btn-secondary"
+                  >
+                    Cancel
+                  </button>
+                  <button type="submit" disabled={savingBranch} className="btn-primary">
+                    {savingBranch ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        {editingBranch ? 'Updating...' : 'Creating...'}
+                      </>
+                    ) : editingBranch ? (
+                      'Update Branch'
+                    ) : (
+                      'Create Branch'
+                    )}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+      </div>
+    </MainLayout>
+  );
+}
