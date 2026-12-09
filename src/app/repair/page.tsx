@@ -508,7 +508,7 @@ export default function RepairPage() {
           <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
             <button
               type="button"
-              onClick={() => {
+              onClick={async () => {
                 const rows = filteredRepairs.map((r) => ({
                   'Ticket #': r.ticketNumber,
                   Customer: r.customerName,
@@ -528,7 +528,7 @@ export default function RepairPage() {
                   Balance: r.balanceAmount,
                   Status: getStatusMeta(r.status).label,
                 }));
-                const ok = exportToExcel(
+                const ok = await exportToExcel(
                   rows,
                   `repairs-${new Date().toISOString().split('T')[0]}.xlsx`,
                   'Repairs'
@@ -1179,7 +1179,7 @@ export default function RepairPage() {
                   <input
                     {...newCustRegister('name', { required: 'Customer name is required' })}
                     className={cn('input', newCustErrors.name && 'input-error')}
-                    placeholder="Rajeshwar Kumar"
+                    placeholder="Enter customer full name"
                   />
                   {newCustErrors.name && (
                     <p className="text-xs text-[var(--color-error)] mt-1">{newCustErrors.name.message}</p>

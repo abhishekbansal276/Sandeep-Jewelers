@@ -33,7 +33,7 @@ export function MainLayout({ children, pageLoading = false, loadingLabel }: Main
       const detail = (event as CustomEvent<{ href?: string; label?: string }>).detail;
       setRouteLoadingLabel(detail?.label || 'page');
       if (timer) clearTimeout(timer);
-      timer = setTimeout(() => setRouteLoadingLabel(null), 12000);
+      timer = setTimeout(() => setRouteLoadingLabel(null), 4000);
     };
     window.addEventListener('app:navigating', handleNavigating);
     return () => {

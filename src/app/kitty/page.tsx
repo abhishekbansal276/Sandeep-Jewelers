@@ -604,7 +604,7 @@ export default function KittyPage() {
         {/* Tabs */}
         <div className="card">
           <div className="border-b border-[var(--color-border)]">
-            <nav className="flex gap-1 px-4 overflow-x-auto" role="tablist">
+            <nav className="flex gap-1 px-4 overflow-x-auto overflow-y-hidden" role="tablist">
               {[
                 { id: 'schemes', label: 'Schemes', icon: Award },
                 { id: 'members', label: 'Members', icon: User },
@@ -615,7 +615,7 @@ export default function KittyPage() {
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id as typeof activeTab)}
                   className={cn(
-                    'flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 -mb-px transition-all whitespace-nowrap',
+                    'flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 transition-all whitespace-nowrap',
                     activeTab === tab.id
                       ? 'border-[var(--color-primary)] text-[var(--color-primary)]'
                       : 'border-transparent text-[var(--color-charcoal-light)] hover:text-[var(--color-charcoal)]'
@@ -872,7 +872,7 @@ export default function KittyPage() {
                   <h3 className="font-semibold text-[var(--color-charcoal)]">Recent Collections</h3>
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={async () => {
                       const rows = transactions.map((txn) => {
                         const member = members.find((m) => m.id === txn.memberId);
                         const scheme = member ? schemes.find((s) => s.id === member.schemeId) : null;
@@ -889,7 +889,7 @@ export default function KittyPage() {
                           Notes: txn.notes || '',
                         };
                       });
-                      const ok = exportToExcel(
+                      const ok = await exportToExcel(
                         rows,
                         `kitty-collections-${new Date().toISOString().split('T')[0]}.xlsx`,
                         'Kitty Collections'

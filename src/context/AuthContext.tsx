@@ -15,7 +15,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { auth, db } from '@/lib/firebase';
-import { fetchCollection } from '@/lib/firestore-helpers';
+import { fetchCollection, invalidateCollectionCache } from '@/lib/firestore-helpers';
 import { Branch, User } from '@/types';
 
 interface AuthContextType {
@@ -88,7 +88,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           email: fbUser.email || '',
           displayName: fbUser.displayName || fbUser.email?.split('@')[0] || 'Owner',
           role: 'owner',
-          branchIds: ['branch_1', 'branch_2'],
+          branchIds: ['branch_1'],
           isActive: true,
           createdAt: new Date(),
         };
@@ -106,7 +106,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               role: userData.role || 'owner',
               branchIds: Array.isArray(userData.branchIds) && userData.branchIds.length > 0
                 ? userData.branchIds
-                : ['branch_1', 'branch_2'],
+                : ['branch_1'],
               isActive: userData.isActive !== false,
               createdAt: convertTimestamp(userData.createdAt),
               updatedAt: userData.updatedAt ? convertTimestamp(userData.updatedAt) : undefined,
@@ -143,7 +143,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               branchIds:
                 Array.isArray(preExistingData?.branchIds) && (preExistingData.branchIds as string[]).length > 0
                   ? (preExistingData.branchIds as string[])
-                  : ['branch_1', 'branch_2'],
+                  : ['branch_1'],
               isActive: preExistingData?.isActive !== false,
               createdAt: new Date(),
             };
@@ -179,6 +179,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setLoading(false);
         }
       } else {
+        invalidateCollectionCache();
         setUser(null);
         setFirebaseUser(null);
         setBranches([]);
@@ -193,6 +194,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [loadBranches]);
 
   const logout = async () => {
+    invalidateCollectionCache();
     await signOut(auth);
     localStorage.removeItem('selectedBranchId');
   };

@@ -465,7 +465,7 @@ export default function InventoryPage() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => {
+              onClick={async () => {
                 const rows = filteredProducts.map((p) => ({
                   Code: p.code,
                   Name: p.name,
@@ -481,7 +481,7 @@ export default function InventoryPage() {
                   Status: getStatusLabel(p.status),
                   Branch: branches.find((b) => b.id === p.currentBranchId)?.name || p.currentBranchId,
                 }));
-                const ok = exportToExcel(
+                const ok = await exportToExcel(
                   rows,
                   `inventory-${new Date().toISOString().split('T')[0]}.xlsx`,
                   'Inventory'
@@ -582,7 +582,7 @@ export default function InventoryPage() {
         {/* Tabs */}
         <div className="card">
           <div className="border-b border-[var(--color-border)]">
-            <nav className="flex gap-1 px-4 overflow-x-auto" role="tablist">
+            <nav className="flex gap-1 px-4 overflow-x-auto overflow-y-hidden" role="tablist">
               {[
                 { id: 'products', label: 'Products', icon: Package },
                 { id: 'movements', label: 'Stock Movements', icon: RotateCcw },
@@ -593,7 +593,7 @@ export default function InventoryPage() {
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id as typeof activeTab)}
                   className={cn(
-                    'flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 -mb-px transition-all whitespace-nowrap',
+                    'flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 transition-all whitespace-nowrap',
                     activeTab === tab.id
                       ? 'border-[var(--color-primary)] text-[var(--color-primary)]'
                       : 'border-transparent text-[var(--color-charcoal-light)] hover:text-[var(--color-charcoal)]'

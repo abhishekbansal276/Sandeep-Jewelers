@@ -153,7 +153,7 @@ export default function GirviPage() {
     setEditingRecord(null);
     recordReset({
       customerId: '',
-      branchId: 'branch_1',
+      branchId: branchId || branches[0]?.id || 'branch_1',
       items: [],
       totalValuation: 0,
       principalAmount: 0,
@@ -396,7 +396,7 @@ export default function GirviPage() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => {
+              onClick={async () => {
                 const rows = filteredRecords.map((r) => {
                   const cust = customers.find((c) => c.id === r.customerId);
                   return {
@@ -412,7 +412,7 @@ export default function GirviPage() {
                     Status: getStatusLabel(r.status),
                   };
                 });
-                const ok = exportToExcel(
+                const ok = await exportToExcel(
                   rows,
                   `girvi-pledges-${new Date().toISOString().split('T')[0]}.xlsx`,
                   'Girvi Pledges'
@@ -494,7 +494,7 @@ export default function GirviPage() {
         {/* Tabs */}
         <div className="card">
           <div className="border-b border-[var(--color-border)]">
-            <nav className="flex gap-1 px-4 overflow-x-auto" role="tablist">
+            <nav className="flex gap-1 px-4 overflow-x-auto overflow-y-hidden" role="tablist">
               {[
                 { id: 'records', label: 'Pledge Records', icon: Gavel },
                 { id: 'repayments', label: 'Repayments', icon: CreditCard },
@@ -504,7 +504,7 @@ export default function GirviPage() {
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id as typeof activeTab)}
                   className={cn(
-                    'flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 -mb-px transition-all whitespace-nowrap',
+                    'flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 transition-all whitespace-nowrap',
                     activeTab === tab.id
                       ? 'border-[var(--color-primary)] text-[var(--color-primary)]'
                       : 'border-transparent text-[var(--color-charcoal-light)] hover:text-[var(--color-charcoal)]'
@@ -982,8 +982,15 @@ export default function GirviPage() {
                   <div>
                     <label className="block text-sm font-medium text-[var(--color-charcoal)] mb-1">Branch</label>
                     <select {...recordRegister('branchId')} className="input">
-                      <option value="branch_1">Main Branch</option>
-                      <option value="branch_2">Branch 2</option>
+                      {branches.length > 0 ? (
+                        branches.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.name}
+                          </option>
+                        ))
+                      ) : (
+                        <option value="branch_1">Main Branch</option>
+                      )}
                     </select>
                   </div>
                   <div>
@@ -998,18 +1005,15 @@ export default function GirviPage() {
                   </div>
                 </div>
 
-                {/* Items - simplified for demo */}
+                {/* Pledged Items Summary */}
                 <div className="border-t border-[var(--color-border)] pt-4">
-                  <h3 className="font-semibold text-[var(--color-charcoal)] mb-3">Pledged Items</h3>
-                  <div className="space-y-3">
-                    <div className="p-4 bg-[var(--color-ivory)] rounded-lg border border-[var(--color-border)]">
-                      <p className="text-sm text-[var(--color-charcoal-light)]">Item management would be implemented with a dynamic form array</p>
-                      <button type="button" className="btn-secondary text-sm mt-2">
-                        <Plus className="w-4 h-4 mr-1" />
-                        Add Item
-                      </button>
-                    </div>
-                  </div>
+                  <h3 className="font-semibold text-[var(--color-charcoal)] mb-2">Pledged Items & Terms</h3>
+                  <textarea
+                    {...recordRegister('terms')}
+                    className="input"
+                    rows={2}
+                    placeholder="Enter pledged jewellery item descriptions, purity, net weight, and terms..."
+                  />
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

@@ -363,10 +363,10 @@ export default function ReportsPage() {
 
   const getReportConfig = () => REPORT_TYPES.find((r) => r.id === activeReport);
 
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
     const cfg = getReportConfig();
     const todayIso = new Date().toISOString().split('T')[0];
-    const ok = exportToExcel(
+    const ok = await exportToExcel(
       previewData,
       `${activeReport}-report-${todayIso}.xlsx`,
       cfg?.name || 'Report'

@@ -1,19 +1,18 @@
-import * as XLSX from 'xlsx';
-import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
+import type { jsPDF as JsPDFType } from 'jspdf';
 import { numberToWords } from '@/utils/format';
 
 /**
  * Export an array of flat row objects to an Excel (.xlsx) file and trigger download.
  * Returns false when there are no rows to export.
  */
-export function exportToExcel(
+export async function exportToExcel(
   rows: Record<string, unknown>[],
   filename: string,
   sheetName = 'Report'
-): boolean {
+): Promise<boolean> {
   if (!rows || rows.length === 0) return false;
 
+  const XLSX = await import('xlsx');
   const headers = Object.keys(rows[0]);
   const worksheet = XLSX.utils.json_to_sheet(rows);
 
@@ -103,9 +102,13 @@ function pdfWeight(wt: number): string {
 }
 
 /**
- * Generate and download a formatted GST Tax Invoice or Rough Estimate PDF.
+ * Build an A4 jsPDF document and filename for a GST Tax Invoice or Rough Estimate.
  */
-export function downloadBillPDF(bill: BillPdfPayload): void {
+async function createBillPDFDocument(bill: BillPdfPayload): Promise<{ doc: JsPDFType; fileName: string }> {
+  const [{ jsPDF }, { default: autoTable }] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable'),
+  ]);
   const isGst = bill.billType === 'gst_invoice';
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -139,13 +142,21 @@ export function downloadBillPDF(bill: BillPdfPayload): void {
   }
 
   // Right metadata
+  const paymentStatusText =
+    bill.balanceDue > 0
+      ? bill.paidAmount > 0
+        ? 'Partially Paid'
+        : 'Unpaid'
+      : 'Paid in Full';
   doc.setTextColor(44, 40, 35);
   doc.setFontSize(9);
   doc.setFont('helvetica', 'bold');
-  doc.text(`Bill #: ${bill.billNumber || 'DRAFT'}`, pageWidth - margin - 4, 18, { align: 'right' });
+  doc.text(`Bill #: ${bill.billNumber || 'DRAFT'}`, pageWidth - margin - 4, 17.5, { align: 'right' });
   doc.setFont('helvetica', 'normal');
-  doc.text(`Date: ${bill.dateStr}`, pageWidth - margin - 4, 24, { align: 'right' });
-  doc.text(`Status: ${bill.statusLabel}`, pageWidth - margin - 4, 29.5, { align: 'right' });
+  doc.text(`Date: ${bill.dateStr}`, pageWidth - margin - 4, 23, { align: 'right' });
+  doc.text(`Status: ${bill.statusLabel} (${paymentStatusText})`, pageWidth - margin - 4, 28.5, {
+    align: 'right',
+  });
 
   // Customer Info Box
   const custY = 40;
@@ -300,12 +311,19 @@ export function downloadBillPDF(bill: BillPdfPayload): void {
   const labelX = pageWidth - margin - 52;
   const valX = pageWidth - margin;
 
-  const drawTotalRow = (label: string, val: string, bold = false) => {
+  const drawTotalRow = (
+    label: string,
+    val: string,
+    bold = false,
+    color: [number, number, number] = [44, 40, 35]
+  ) => {
     doc.setFont('helvetica', bold ? 'bold' : 'normal');
     doc.setFontSize(bold ? 10 : 8.5);
+    doc.setTextColor(color[0], color[1], color[2]);
     doc.text(label, labelX, rightY);
     doc.text(val, valX, rightY, { align: 'right' });
     rightY += bold ? 6 : 5;
+    doc.setTextColor(44, 40, 35);
   };
 
   drawTotalRow('Subtotal:', pdfCurrency(bill.subtotal));
@@ -325,8 +343,12 @@ export function downloadBillPDF(bill: BillPdfPayload): void {
   doc.line(labelX, rightY - 2, valX, rightY - 2);
   rightY += 2;
   drawTotalRow('Grand Total:', pdfCurrency(bill.totalAmount), true);
-  drawTotalRow('Paid Amount:', pdfCurrency(bill.paidAmount));
-  drawTotalRow('Balance Due:', pdfCurrency(Math.max(0, bill.balanceDue)), true);
+  drawTotalRow('Amount Received:', pdfCurrency(bill.paidAmount), true, [21, 128, 61]);
+  if (bill.balanceDue > 0) {
+    drawTotalRow('Remaining Amount:', pdfCurrency(bill.balanceDue), true, [185, 28, 28]);
+  } else {
+    drawTotalRow('Remaining Amount:', pdfCurrency(0), false, [21, 128, 61]);
+  }
 
   // Amount in words
   const wordsY = Math.max(leftY, rightY) + 6;
@@ -337,6 +359,33 @@ export function downloadBillPDF(bill: BillPdfPayload): void {
 
   const prefix = isGst ? 'GST-Invoice' : 'Rough-Estimate';
   const rawName = `${prefix}-${bill.billNumber || bill.dateStr.replace(/\//g, '-')}.pdf`;
-  const safeName = rawName.replace(/[<>:"/\\|?*]+/g, '-');
-  doc.save(safeName);
+  const fileName = rawName.replace(/[<>:"/\\|?*]+/g, '-');
+  return { doc, fileName };
+}
+
+/**
+ * Generate and download a formatted GST Tax Invoice or Rough Estimate PDF.
+ */
+export async function downloadBillPDF(bill: BillPdfPayload): Promise<void> {
+  const { doc, fileName } = await createBillPDFDocument(bill);
+  doc.save(fileName);
+}
+
+/**
+ * Generate a Bill PDF and return its filename and raw base64 bytes (for server upload).
+ */
+export async function getBillPDFBase64(bill: BillPdfPayload): Promise<{ fileName: string; base64: string }> {
+  const { doc, fileName } = await createBillPDFDocument(bill);
+  const dataUri = doc.output('datauristring');
+  const commaIdx = dataUri.indexOf(',');
+  const base64 = commaIdx >= 0 ? dataUri.slice(commaIdx + 1) : dataUri;
+  return { fileName, base64 };
+}
+
+/**
+ * Generate a Bill PDF Blob & filename in memory.
+ */
+export async function getBillPDFBlob(bill: BillPdfPayload): Promise<{ fileName: string; blob: Blob }> {
+  const { doc, fileName } = await createBillPDFDocument(bill);
+  return { fileName, blob: doc.output('blob') };
 }

@@ -64,7 +64,7 @@ const STATUS_FLOW: Order['status'][] = [
 ];
 
 export default function OrdersPage() {
-  const { dataReady, user } = useAuth();
+  const { dataReady, user, branchId, branches } = useAuth();
   const { confirm } = useConfirm();
   const [orders, setOrders] = useState<Order[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -138,7 +138,7 @@ export default function OrdersPage() {
     setEditingOrder(null);
     orderReset({
       customerId: '',
-      branchId: 'branch_1',
+      branchId: branchId || branches[0]?.id || 'branch_1',
       bookingDate: new Date().toISOString().split('T')[0],
       expectedDeliveryDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
       items: [{
@@ -367,7 +367,7 @@ export default function OrdersPage() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => {
+              onClick={async () => {
                 const rows = filteredOrders.map((o) => {
                   const cust = customers.find((c) => c.id === o.customerId);
                   return {
@@ -382,7 +382,7 @@ export default function OrdersPage() {
                     Status: getStatusConfig(o.status).label,
                   };
                 });
-                const ok = exportToExcel(
+                const ok = await exportToExcel(
                   rows,
                   `orders-${new Date().toISOString().split('T')[0]}.xlsx`,
                   'Orders'
@@ -470,7 +470,7 @@ export default function OrdersPage() {
         {/* Tabs */}
         <div className="card">
           <div className="border-b border-[var(--color-border)]">
-            <nav className="flex gap-1 px-4 overflow-x-auto" role="tablist">
+            <nav className="flex gap-1 px-4 overflow-x-auto overflow-y-hidden" role="tablist">
               {[
                 { id: 'orders', label: 'All Orders', icon: ClipboardList },
                 { id: 'due', label: 'Due Dates', icon: Calendar },
@@ -480,7 +480,7 @@ export default function OrdersPage() {
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id as typeof activeTab)}
                   className={cn(
-                    'flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 -mb-px transition-all whitespace-nowrap',
+                    'flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 transition-all whitespace-nowrap',
                     activeTab === tab.id
                       ? 'border-[var(--color-primary)] text-[var(--color-primary)]'
                       : 'border-transparent text-[var(--color-charcoal-light)] hover:text-[var(--color-charcoal)]'
@@ -1111,21 +1111,36 @@ export default function OrdersPage() {
                 <div>
                   <label className="block text-sm font-medium text-[var(--color-charcoal)] mb-1">Branch</label>
                   <select {...orderRegister('branchId')} className="input">
-                    <option value="branch_1">Main Branch</option>
-                    <option value="branch_2">Branch 2</option>
+                    {branches.length > 0 ? (
+                      branches.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))
+                    ) : (
+                      <option value="branch_1">Main Branch</option>
+                    )}
                   </select>
                 </div>
 
-                {/* Order Items - simplified */}
-                <div className="border-t border-[var(--color-border)] pt-4">
-                  <h3 className="font-semibold text-[var(--color-charcoal)] mb-3">Order Items</h3>
-                  <div className="space-y-3">
-                    <div className="p-4 bg-[var(--color-ivory)] rounded-lg border border-[var(--color-border)]">
-                      <p className="text-sm text-[var(--color-charcoal-light)]">Item management would use a dynamic form array with image uploads</p>
-                      <button type="button" className="btn-secondary text-sm mt-2">
-                        <Plus className="w-4 h-4 mr-1" />
-                        Add Item
-                      </button>
+                {/* Order Item Details */}
+                <div className="border-t border-[var(--color-border)] pt-4 space-y-3">
+                  <h3 className="font-semibold text-[var(--color-charcoal)]">Order Item Details</h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className="block text-sm font-medium text-[var(--color-charcoal)] mb-1">Item Name</label>
+                      <input {...orderRegister('items.0.name')} className="input" placeholder="e.g. Custom Gold Bridal Necklace" />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-[var(--color-charcoal)] mb-1">Category</label>
+                      <input {...orderRegister('items.0.category')} className="input" placeholder="e.g. Necklace, Ring" />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-[var(--color-charcoal)] mb-1">Purity & Est. Weight (g)</label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <input {...orderRegister('items.0.purity')} className="input" placeholder="22K" />
+                        <input type="number" step="0.001" {...orderRegister('items.0.estimatedWeight', { valueAsNumber: true })} className="input" placeholder="0.000" />
+                      </div>
                     </div>
                   </div>
                 </div>

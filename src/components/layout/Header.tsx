@@ -3,7 +3,7 @@
 
 import React, { useState, useRef, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { Bell, LogOut, User, Menu, ChevronDown, Building2, Search, X } from 'lucide-react';
+import { LogOut, User, Menu, ChevronDown, Building2, Search, X } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useConfirm } from '@/context/ConfirmContext';
 import { cx } from '@/utils/tailwind';
@@ -113,15 +113,6 @@ export function Header({ sidebarCollapsed = false, onMenuClick }: HeaderProps) {
             aria-label={showMobileSearch ? 'Close search' : 'Open search'}
           >
             {showMobileSearch ? <X className="w-5 h-5" /> : <Search className="w-5 h-5" />}
-          </button>
-
-          <button
-            onClick={() => router.push('/dashboard')}
-            className="relative p-2 rounded-lg text-[var(--color-charcoal-light)] hover:bg-[var(--color-warm-gray)] transition-colors"
-            aria-label="Notifications"
-          >
-            <Bell className="w-5 h-5" />
-            <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-[var(--color-error)] rounded-full" />
           </button>
 
           <div className="relative" ref={userMenuRef}>

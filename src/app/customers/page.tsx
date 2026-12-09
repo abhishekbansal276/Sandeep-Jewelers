@@ -423,7 +423,7 @@ export default function CustomersPage() {
               Customer List ({filteredCustomers.length})
             </h2>
             <button
-              onClick={() => {
+              onClick={async () => {
                 const rows = filteredCustomers.map((c) => ({
                   Name: c.name,
                   Mobile: c.mobile,
@@ -437,7 +437,7 @@ export default function CustomersPage() {
                   Notes: c.notes || '',
                   'Created Date': formatDate(c.createdAt),
                 }));
-                const ok = exportToExcel(
+                const ok = await exportToExcel(
                   rows,
                   `customers-${new Date().toISOString().split('T')[0]}.xlsx`,
                   'Customers'

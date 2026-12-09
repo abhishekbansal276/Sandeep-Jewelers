@@ -9,7 +9,8 @@
     "lint": "eslint",
     "setup:auth": "node scripts/create-auth-user.js",
     "setup:firestore": "node scripts/setup-firestore.js",
-    "setup:all": "npm run setup:auth && npm run setup:firestore"
+    "setup:all": "npm run setup:auth && npm run setup:firestore",
+    "clear:demo": "node scripts/clear-demo-data.js"
   },
   "dependencies": {
     "@hookform/resolvers": "^7.0.12",

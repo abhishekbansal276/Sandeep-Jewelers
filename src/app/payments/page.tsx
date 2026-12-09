@@ -214,7 +214,7 @@ export default function PaymentsPage() {
             </p>
           </div>
           <button
-            onClick={() => {
+            onClick={async () => {
               const rows = filteredPayments.map((p) => ({
                 Date: formatDate(p.date),
                 Type: p.type,
@@ -226,7 +226,7 @@ export default function PaymentsPage() {
                 Document: p.referenceDoc || '-',
                 Status: p.status || 'completed',
               }));
-              const ok = exportToExcel(
+              const ok = await exportToExcel(
                 rows,
                 `payments-${new Date().toISOString().split('T')[0]}.xlsx`,
                 'Payments'

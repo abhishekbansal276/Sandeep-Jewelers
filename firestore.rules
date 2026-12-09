@@ -80,11 +80,14 @@ service cloud.firestore {
       allow list: if isAuthenticated();
     }
 
-    // Bills - Branch-scoped, immutable when finalized
+    // Bills - Branch-scoped, immutable once finalized (except saving archive file metadata)
     match /bills/{billId} {
       allow read: if isAuthenticated() && hasBranchAccess(resource.data.branchId);
       allow create: if isAuthenticated() && hasBranchAccess(request.resource.data.branchId) && isOwner();
-      allow update: if isAuthenticated() && hasBranchAccess(resource.data.branchId) && isOwner() && resource.data.status != 'finalized';
+      allow update: if isAuthenticated() && hasBranchAccess(resource.data.branchId) && isOwner() && (
+        resource.data.status != 'finalized' ||
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['driveFileId', 'driveFileName', 'updatedAt'])
+      );
       allow delete: if false;
       allow list: if isAuthenticated();
     }

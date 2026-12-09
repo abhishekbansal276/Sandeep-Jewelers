@@ -272,7 +272,7 @@ export default function SettingsPage() {
 
         <div className="card">
           <div className="border-b border-[var(--color-border)]">
-            <nav className="flex gap-1 px-4 overflow-x-auto" role="tablist">
+            <nav className="flex gap-1 px-4 overflow-x-auto overflow-y-hidden" role="tablist">
               {[
                 { id: 'branches', label: 'Branches', icon: Building2 },
                 { id: 'shop', label: 'Shop Details', icon: Store },
@@ -283,7 +283,7 @@ export default function SettingsPage() {
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id as typeof activeTab)}
                   className={cn(
-                    'flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 -mb-px transition-all whitespace-nowrap',
+                    'flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 transition-all whitespace-nowrap',
                     activeTab === tab.id
                       ? 'border-[var(--color-primary)] text-[var(--color-primary)]'
                       : 'border-transparent text-[var(--color-charcoal-light)] hover:text-[var(--color-charcoal)]'

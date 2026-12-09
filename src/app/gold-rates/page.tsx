@@ -571,7 +571,7 @@ export default function GoldRatesPage() {
                         <option value="silver">Silver</option>
                       </select>
                       <button
-                        onClick={() => {
+                        onClick={async () => {
                           const rows = filteredHistoryRates.map((r) => ({
                             Date: formatDate(r.effectiveDate),
                             Metal: r.metal.toUpperCase(),
@@ -582,7 +582,7 @@ export default function GoldRatesPage() {
                             Provider: r.provider || '-',
                             Status: r.isActive ? 'Active' : 'Archived',
                           }));
-                          const ok = exportToExcel(
+                          const ok = await exportToExcel(
                             rows,
                             `gold-rates-history-${new Date().toISOString().split('T')[0]}.xlsx`,
                             'Rate History'

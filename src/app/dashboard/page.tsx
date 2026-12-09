@@ -20,14 +20,13 @@ import {
   Clock,
   ArrowUpRight,
   ArrowDownRight,
-  Bell,
   Loader2,
 } from 'lucide-react';
 import { formatCurrency, formatNumber, formatTime } from '@/utils/format';
 import { cx } from '@/utils/tailwind';
 import { useAuth } from '@/context/AuthContext';
 import { fetchCollection } from '@/lib/firestore-helpers';
-import { Product, GoldRate, Notification as AppNotification, Branch } from '@/types';
+import { Product, GoldRate, Branch } from '@/types';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
 
 interface BillDoc {
@@ -78,7 +77,6 @@ export default function DashboardPage() {
   const [ledger, setLedger] = useState<LedgerDoc[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [goldRates, setGoldRates] = useState<GoldRate[]>([]);
-  const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [allBranches, setAllBranches] = useState<Branch[]>([]);
   const [todayStr, setTodayStr] = useState<string | null>(null);
 
@@ -101,7 +99,6 @@ export default function DashboardPage() {
           ledgerData,
           productsData,
           ratesData,
-          notifData,
           branchesData,
         ] = await Promise.all([
           fetchCollection<BillDoc>('bills'),
@@ -109,7 +106,6 @@ export default function DashboardPage() {
           fetchCollection<LedgerDoc>('customerLedger'),
           fetchCollection<Product>('products'),
           fetchCollection<GoldRate>('goldRates'),
-          fetchCollection<AppNotification>('notifications'),
           branches.length > 0 ? Promise.resolve(branches) : fetchCollection<Branch>('branches'),
         ]);
         if (!active) return;
@@ -118,7 +114,6 @@ export default function DashboardPage() {
         setLedger(ledgerData);
         setProducts(productsData);
         setGoldRates(ratesData);
-        setNotifications(notifData);
         setAllBranches(branchesData);
       } catch {
         // Ignore transient load errors
@@ -236,7 +231,6 @@ export default function DashboardPage() {
       });
   }, [payments]);
 
-  const alertsPagination = usePagination(notifications, 5);
   const branchPagination = usePagination(branchComparison, 5);
   const activityPagination = usePagination(recentActivity, 5);
 
@@ -400,86 +394,6 @@ export default function DashboardPage() {
                       </div>
                     ))}
                   </div>
-                </div>
-
-                {/* Alerts & Notifications */}
-                <div className="bg-white rounded-lg border border-[var(--color-border)] shadow-[var(--shadow-soft)] hover:shadow-[var(--shadow-medium)] transition-all duration-200">
-                  <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--color-border)] bg-[var(--color-cream)] rounded-t-lg">
-                    <h2 className="text-lg font-semibold text-[var(--color-charcoal)]">Alerts & Notifications</h2>
-                    <Link
-                      href="/udhari"
-                      className="text-sm text-[var(--color-antique-gold)] hover:underline font-medium"
-                    >
-                      View Dues
-                    </Link>
-                  </div>
-                  <div className="p-6 space-y-3">
-                    {notifications.length === 0 ? (
-                      <p className="text-sm text-[var(--color-charcoal-light)] text-center py-4">
-                        No active alerts
-                      </p>
-                    ) : (
-                      alertsPagination.paginatedItems.map((alert) => {
-                        const severity =
-                          alert.type === 'udhari_due' || alert.type === 'girvi_due'
-                            ? 'error'
-                            : alert.type === 'kitty_maturity' || alert.type === 'low_stock'
-                            ? 'warning'
-                            : 'info';
-                        const severityConfig = {
-                          error: {
-                            badge:
-                              'inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-red-100 text-[var(--color-error)]',
-                            icon: AlertTriangle,
-                            iconColor: 'text-red-500',
-                            bg: 'bg-red-50',
-                            iconBg: 'bg-red-100',
-                          },
-                          warning: {
-                            badge:
-                              'inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-[var(--color-warning)]',
-                            icon: Clock,
-                            iconColor: 'text-amber-500',
-                            bg: 'bg-amber-50',
-                            iconBg: 'bg-amber-100',
-                          },
-                          info: {
-                            badge:
-                              'inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-[var(--color-info)]',
-                            icon: Bell,
-                            iconColor: 'text-blue-500',
-                            bg: 'bg-blue-50',
-                            iconBg: 'bg-blue-100',
-                          },
-                        };
-                        const config = severityConfig[severity];
-                        const Icon = config.icon;
-
-                        return (
-                          <div key={alert.id} className={cx('flex items-start gap-3 p-3 rounded-lg', config.bg)}>
-                            <div className={cx('p-2 rounded-lg', config.iconBg)}>
-                              <Icon className={cx('w-5 h-5', config.iconColor)} />
-                            </div>
-                            <div className="flex-1 min-w-0">
-                              <p className="font-medium text-[var(--color-charcoal)]">{alert.title}</p>
-                              <p className="text-sm text-[var(--color-charcoal-light)] truncate">{alert.message}</p>
-                            </div>
-                            <span className={config.badge}>{severity}</span>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                  <Pagination
-                    currentPage={alertsPagination.currentPage}
-                    totalItems={alertsPagination.totalItems}
-                    pageSize={alertsPagination.pageSize}
-                    onPageChange={alertsPagination.setCurrentPage}
-                    onPageSizeChange={alertsPagination.setPageSize}
-                    pageSizeOptions={[5, 10, 20]}
-                    itemLabel="alerts"
-                    compact
-                  />
                 </div>
               </div>
 

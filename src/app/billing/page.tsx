@@ -25,9 +25,12 @@ import {
   CheckCircle,
   X,
   Loader2,
+  FileText,
+  Receipt,
+  UploadCloud,
 } from 'lucide-react';
 import { formatCurrency, formatDate, formatNumber, formatWeight, numberToWords } from '@/utils/format';
-import { downloadBillPDF } from '@/utils/export';
+import { BillPdfPayload, exportToExcel, getBillPDFBase64, getBillPDFBlob } from '@/utils/export';
 import { toast } from 'react-hot-toast';
 import { cn } from '@/utils/cn';
 import { useAuth } from '@/context/AuthContext';
@@ -95,6 +98,32 @@ type BillingFormData = z.infer<typeof billingSchema>;
 type BillItemFormData = z.infer<typeof billItemSchema>;
 type PaymentFormData = z.infer<typeof paymentSchema>;
 
+interface SavedBillRecord {
+  id: string;
+  billNumber: string;
+  type: 'gst_invoice' | 'rough_estimate';
+  branchId: string;
+  customerId: string;
+  customerName: string;
+  customerMobile: string;
+  items?: BillItemFormData[];
+  subtotal: number;
+  totalDiscount: number;
+  taxableValue: number;
+  cgst: number;
+  sgst: number;
+  igst: number;
+  totalTax: number;
+  totalAmount: number;
+  paidAmount: number;
+  balanceDue: number;
+  status: string;
+  notes?: string;
+  driveFileId?: string;
+  driveFileName?: string;
+  createdAt: Date;
+}
+
 const PURITIES = ['24K', '22K', '20K', '18K', '999', '950', '925', '916', '833', '750'];
 const CATEGORIES = ['Ring', 'Chain', 'Necklace', 'Earrings', 'Bracelet', 'Bangle', 'Pendant', 'Anklet', 'Coin', 'Other'];
 const METALS = ['Gold', 'Silver', 'Platinum', 'Diamond', 'Other'];
@@ -109,13 +138,22 @@ const PAYMENT_METHODS = [
 ];
 
 export default function BillingPage() {
-  const { dataReady, user, branchId, branches } = useAuth();
+  const { dataReady, user, firebaseUser, branchId, branches } = useAuth();
   const { confirm: askConfirm } = useConfirm();
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [goldRates, setGoldRates] = useState<GoldRate[]>([]);
   const [sequences, setSequences] = useState<NumberSequence[]>([]);
+  const [billsList, setBillsList] = useState<SavedBillRecord[]>([]);
 
+  const [activeBillingTab, setActiveBillingTab] = useState<'create' | 'bills'>('create');
+  const [billsSearchQuery, setBillsSearchQuery] = useState('');
+  const [billsTypeFilter, setBillsTypeFilter] = useState<'all' | 'gst_invoice' | 'rough_estimate'>('all');
+  const [viewingBill, setViewingBill] = useState<SavedBillRecord | null>(null);
+  const [printingBillId, setPrintingBillId] = useState<string | null>(null);
+  const [uploadingBillId, setUploadingBillId] = useState<string | null>(null);
+  const [downloadingBillId, setDownloadingBillId] = useState<string | null>(null);
+  const [sharingBillId, setSharingBillId] = useState<string | null>(null);
   const [billType, setBillType] = useState<'gst_invoice' | 'rough_estimate'>('gst_invoice');
   const [showCustomerModal, setShowCustomerModal] = useState(false);
   const [showNewCustomerModal, setShowNewCustomerModal] = useState(false);
@@ -125,8 +163,6 @@ export default function BillingPage() {
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [isFinalized, setIsFinalized] = useState(false);
   const [savedBillNumber, setSavedBillNumber] = useState('');
-  const [printMode, setPrintMode] = useState(false);
-  const [printDate, setPrintDate] = useState('');
   const [customerQuery, setCustomerQuery] = useState('');
   const [productQuery, setProductQuery] = useState('');
   const [udhariInterestRate, setUdhariInterestRate] = useState<number>(0);
@@ -163,8 +199,20 @@ export default function BillingPage() {
     return p.code.toLowerCase().includes(q) || p.name.toLowerCase().includes(q);
   });
 
+  const filteredSavedBills = billsList.filter((b) => {
+    const matchesType = billsTypeFilter === 'all' || b.type === billsTypeFilter;
+    const q = billsSearchQuery.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      (b.billNumber || '').toLowerCase().includes(q) ||
+      (b.customerName || '').toLowerCase().includes(q) ||
+      (b.customerMobile || '').toLowerCase().includes(q);
+    return matchesType && matchesSearch;
+  });
+
   const customerPickerPagination = usePagination(filteredModalCustomers, 8);
   const productPickerPagination = usePagination(filteredModalProducts, 8);
+  const billsPagination = usePagination(filteredSavedBills, 10);
 
   useEffect(() => {
     if (!dataReady) return;
@@ -172,17 +220,22 @@ export default function BillingPage() {
     async function loadBillingData() {
       setLoading(true);
       try {
-        const [custData, prodData, ratesData, seqData] = await Promise.all([
+        const [custData, prodData, ratesData, seqData, savedBillsData] = await Promise.all([
           fetchCollection<Customer>('customers'),
           fetchCollection<Product>('products'),
           fetchCollection<GoldRate>('goldRates'),
           fetchCollection<NumberSequence>('numberSequences'),
+          fetchCollection<SavedBillRecord>('bills'),
         ]);
         if (!active) return;
+        savedBillsData.sort(
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
         setCustomers(custData);
         setProducts(prodData);
         setGoldRates(ratesData);
         setSequences(seqData);
+        setBillsList(savedBillsData);
       } catch {
         toast.error('Failed to load billing data');
       } finally {
@@ -677,18 +730,22 @@ export default function BillingPage() {
   };
 
   const onSubmit = async (data: BillingFormData) => {
+    if (isFinalized && savedBillNumber) {
+      toast.success(`Bill #${savedBillNumber} is already finalized. Click "New Bill" to create another.`);
+      return;
+    }
     const previewTotals = calculateBillTotals();
     if (previewTotals.balanceDue > 0 && udhariRepaymentType === 'fixed_date' && !udhariFixedDate) {
       toast.error('Please select a fixed due date for remaining Udhari balance');
       return;
     }
     const ok = await askConfirm({
-      title: `Confirm Save ${data.billType === 'gst_invoice' ? 'GST Invoice' : 'Rough Estimate'}`,
+      title: `Confirm Finalize ${data.billType === 'gst_invoice' ? 'GST Invoice' : 'Rough Estimate'}`,
       message:
         previewTotals.balanceDue > 0
-          ? `Save this bill for ${data.customerName} (${formatCurrency(previewTotals.totalAmount)})? Remaining ${formatCurrency(Math.round(previewTotals.balanceDue))} will be added to Udhari (${udhariPreview.ratePct}%${udhariRepaymentType === 'fixed_date' ? '' : '/mo'} biyaj, total payable ${formatCurrency(udhariPreview.totalPayable)}).`
-          : `Save this bill for ${data.customerName} (${formatCurrency(previewTotals.totalAmount)})?`,
-      confirmLabel: 'Save Bill',
+          ? `Finalize & save this bill for ${data.customerName} (${formatCurrency(previewTotals.totalAmount)})? Remaining ${formatCurrency(Math.round(previewTotals.balanceDue))} will be added to Udhari (${udhariPreview.ratePct}%${udhariRepaymentType === 'fixed_date' ? '' : '/mo'} biyaj, total payable ${formatCurrency(udhariPreview.totalPayable)}).`
+          : `Finalize & save this bill for ${data.customerName} (${formatCurrency(previewTotals.totalAmount)})?`,
+      confirmLabel: 'Finalize & Save Bill',
     });
     if (!ok) return;
     try {
@@ -698,7 +755,7 @@ export default function BillingPage() {
 
       let customerId = data.customerId || selectedCustomer?.id || '';
       if (!customerId) {
-        customerId = await addDocument('customers', {
+        const newCustPayload = {
           name: data.customerName,
           mobile: data.customerMobile,
           address: data.customerAddress || '',
@@ -708,16 +765,21 @@ export default function BillingPage() {
           createdAt: now,
           updatedAt: now,
           createdBy: user?.uid || '',
-        });
+        };
+        customerId = await addDocument('customers', newCustPayload);
+        setCustomers((prev) => [{ id: customerId, ...newCustPayload }, ...prev]);
       }
 
       const seq = sequences.find(s => s.branchId === activeBranchId && s.series === data.billType);
-      const nextNum = (seq?.lastNumber || 0) + 1;
+      const nextNum = seq
+        ? (seq.lastNumber || 0) + 1
+        : billsList.filter((b) => b.branchId === activeBranchId && b.type === data.billType).length + 1;
       const prefix = seq?.prefix || (data.billType === 'gst_invoice' ? 'GST' : 'EST');
       const billNumber = `${prefix}-${activeBranchId.replace('branch_', '00')}-${String(nextNum).padStart(3, '0')}`;
 
       if (seq) {
         await updateDocument('numberSequences', seq.id, { lastNumber: nextNum, updatedAt: now });
+        setSequences((prev) => prev.map((s) => (s.id === seq.id ? { ...s, lastNumber: nextNum } : s)));
       }
 
       const billTotals = calculateBillTotals();
@@ -725,6 +787,12 @@ export default function BillingPage() {
         .filter(p => p.method !== 'credit')
         .reduce((s, p) => s + Number(p.amount), 0);
       const balanceDue = Math.max(0, Math.round(billTotals.totalAmount - paidAmount));
+
+      const uploadResult = await uploadBillPdfToArchive(
+        buildCurrentBillPdfPayload(billNumber, true),
+        billNumber,
+        data.customerName
+      );
 
       const billId = await addDocument('bills', {
         billNumber,
@@ -747,6 +815,8 @@ export default function BillingPage() {
         balanceDue,
         status: 'finalized',
         notes: data.notes || '',
+        driveFileId: uploadResult.fileId || '',
+        driveFileName: uploadResult.fileName || '',
         createdAt: now,
         updatedAt: now,
         finalizedAt: now,
@@ -814,6 +884,14 @@ export default function BillingPage() {
             ? `Biyaj ${schedule.ratePct}%${udhariRepaymentType === 'fixed_date' ? '' : '/mo'} (+${formatCurrency(schedule.interestAmount)}) • ${scheduleSummary}`
             : scheduleSummary;
 
+        const itemsSummary = data.items
+          .map((it) => {
+            const mp = [it.metal, it.purity].filter(Boolean).join(' ');
+            const wt = Number(it.netWeight) || 0;
+            return `${it.category || 'Item'}${mp ? ` (${mp}, ${wt.toFixed(3)}g)` : ` (${wt.toFixed(3)}g)`}`;
+          })
+          .join(', ');
+
         await addDocument('customerLedger', {
           customerId,
           customerName: data.customerName,
@@ -821,6 +899,7 @@ export default function BillingPage() {
           branchId: activeBranchId,
           type: 'credit',
           description: `${data.billType === 'gst_invoice' ? 'GST Bill' : 'Estimate'} #${billNumber}`,
+          itemsSummary,
           principalAmount: balanceDue,
           interestRate: schedule.ratePct,
           interestAmount: schedule.interestAmount,
@@ -843,133 +922,508 @@ export default function BillingPage() {
       }
 
       setSavedBillNumber(billNumber);
-      toast.success(`${data.billType === 'gst_invoice' ? 'GST Invoice' : 'Rough Estimate'} #${billNumber} saved!`);
       setIsFinalized(true);
+
+      const newSavedBill: SavedBillRecord = {
+        id: billId,
+        billNumber,
+        type: data.billType,
+        branchId: activeBranchId,
+        customerId,
+        customerName: data.customerName,
+        customerMobile: data.customerMobile,
+        items: data.items,
+        subtotal: Math.round(billTotals.subtotal),
+        totalDiscount: Math.round(billTotals.totalDiscount),
+        taxableValue: Math.round(billTotals.taxableValue),
+        cgst: Number(billTotals.cgst.toFixed(2)),
+        sgst: Number(billTotals.sgst.toFixed(2)),
+        igst: Number(billTotals.igst.toFixed(2)),
+        totalTax: Number(billTotals.totalTax.toFixed(2)),
+        totalAmount: Math.round(billTotals.totalAmount),
+        paidAmount: Math.round(paidAmount),
+        balanceDue,
+        status: 'finalized',
+        notes: data.notes || '',
+        driveFileId: uploadResult.fileId || '',
+        driveFileName: uploadResult.fileName || '',
+        createdAt: now,
+      };
+      setBillsList((prev) => [newSavedBill, ...prev]);
+
+      const billLabel = data.billType === 'gst_invoice' ? 'GST Invoice' : 'Rough Estimate';
+      if (uploadResult.ok) {
+        toast.success(`${billLabel} #${billNumber} finalized & archived!`);
+      } else {
+        toast.success(`${billLabel} #${billNumber} finalized & saved!`);
+        if (uploadResult.error) {
+          toast.error(`PDF upload failed: ${uploadResult.error}`);
+        }
+      }
     } catch {
       toast.error('Failed to save bill');
     }
   };
 
-  const finalizeBill = async () => {
-    if (totals.balanceDue > 0) {
-      if (udhariRepaymentType === 'fixed_date' && !udhariFixedDate) {
-        toast.error('Please select a fixed due date for the remaining Udhari balance');
+  const uploadBillPdfToArchive = async (
+    payload: BillPdfPayload,
+    billNumber: string,
+    customerName: string
+  ): Promise<{ ok: boolean; fileId?: string; fileName?: string; error?: string }> => {
+    try {
+      if (!firebaseUser) {
+        return { ok: false, error: 'Sign in required before uploading' };
+      }
+      const idToken = await firebaseUser.getIdToken();
+      const { fileName, base64 } = await getBillPDFBase64(payload);
+      const uploadRes = await fetch('/api/bills/upload-drive', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          fileName,
+          pdfBase64: base64,
+          billNumber,
+          customerName,
+        }),
+      });
+      const resJson = (await uploadRes.json().catch(() => null)) as {
+        ok?: boolean;
+        fileId?: string;
+        fileName?: string;
+        error?: string;
+      } | null;
+      if (!uploadRes.ok || !resJson?.ok) {
+        return { ok: false, error: resJson?.error || `HTTP ${uploadRes.status}` };
+      }
+      return {
+        ok: true,
+        fileId: resJson.fileId || '',
+        fileName: resJson.fileName || fileName,
+      };
+    } catch {
+      return { ok: false, error: 'Network error uploading PDF' };
+    }
+  };
+
+  const persistBillArchiveMetadata = async (
+    billId: string,
+    fileId?: string,
+    fileName?: string
+  ) => {
+    if (!fileId && !fileName) return;
+    const patch = {
+      driveFileId: fileId || '',
+      driveFileName: fileName || '',
+      updatedAt: new Date(),
+    };
+    await updateDocument('bills', billId, patch).catch(() => {});
+    setBillsList((prev) =>
+      prev.map((item) =>
+        item.id === billId
+          ? {
+              ...item,
+              driveFileId: patch.driveFileId || item.driveFileId,
+              driveFileName: patch.driveFileName || item.driveFileName,
+            }
+          : item
+      )
+    );
+    setViewingBill((prev) =>
+      prev && prev.id === billId
+        ? {
+            ...prev,
+            driveFileId: patch.driveFileId || prev.driveFileId,
+            driveFileName: patch.driveFileName || prev.driveFileName,
+          }
+        : prev
+    );
+  };
+
+  const handleUploadSavedBill = async (b: SavedBillRecord) => {
+    if (uploadingBillId) return;
+    setUploadingBillId(b.id);
+    try {
+      const result = await uploadBillPdfToArchive(
+        buildSavedBillPdfPayload(b),
+        b.billNumber,
+        b.customerName
+      );
+      if (result.ok) {
+        await persistBillArchiveMetadata(
+          b.id,
+          result.fileId || b.driveFileId,
+          result.fileName || b.driveFileName
+        );
+        toast.success(`Uploaded ${b.billNumber}.pdf to archive!`);
+      } else {
+        toast.error(result.error || 'Failed to upload bill PDF');
+      }
+    } finally {
+      setUploadingBillId(null);
+    }
+  };
+
+  const buildSavedBillPdfPayload = (saved: SavedBillRecord): BillPdfPayload => {
+    const cust = customers.find((c) => c.id === saved.customerId);
+    const branch = branches.find((b) => b.id === saved.branchId);
+    const savedItems = (saved.items || []).map((item) => {
+      const calc = calculateItemTotals(item);
+      return {
+        productCode: item.productCode,
+        huid: item.huid,
+        category: item.category || 'Item',
+        metal: item.metal || '',
+        purity: item.purity || '',
+        grossWeight: Number(item.grossWeight) || 0,
+        stoneWeight: Number(item.stoneWeight) || 0,
+        netWeight: calc.netWeight,
+        rate: Number(item.rate) || 0,
+        metalValue: calc.metalValue,
+        makingAmount: calc.makingAmount,
+        makingCharges: item.makingCharges,
+        makingType: item.makingType,
+        discountAmount: calc.discountAmount,
+        taxableValue: calc.taxableValue,
+        totalAmount: calc.totalAmount,
+      };
+    });
+    return {
+      billType: saved.type,
+      billNumber: saved.billNumber,
+      dateStr: formatDate(saved.createdAt),
+      statusLabel: saved.status === 'finalized' ? 'Finalized' : saved.status,
+      branchName: branch?.name || activeBranch?.name || 'Sandeep Jewellers',
+      branchAddress: branch?.address || activeBranch?.address,
+      branchPhone: branch?.phone || activeBranch?.phone,
+      branchGstin: branch?.gstin || activeBranch?.gstin,
+      customerName: saved.customerName || cust?.name || '-',
+      customerMobile: saved.customerMobile || cust?.mobile || '-',
+      customerAddress: cust?.address,
+      customerPan: cust?.pan,
+      customerGstin: cust?.gstin,
+      items: savedItems,
+      payments:
+        saved.paidAmount > 0 ? [{ method: 'PAID', amount: saved.paidAmount }] : [],
+      subtotal: saved.subtotal,
+      totalDiscount: saved.totalDiscount,
+      taxableValue: saved.taxableValue,
+      cgst: saved.cgst,
+      sgst: saved.sgst,
+      igst: saved.igst,
+      totalTax: saved.totalTax,
+      totalAmount: saved.totalAmount,
+      paidAmount: saved.paidAmount,
+      balanceDue: saved.balanceDue,
+      notes: saved.notes,
+    };
+  };
+
+  const triggerBlobDownload = (blob: Blob, fileName: string) => {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const getExpectedArchiveFileName = (saved: SavedBillRecord) => {
+    if (saved.driveFileName) return saved.driveFileName;
+    const prefix = saved.type === 'gst_invoice' ? 'GST-Invoice' : 'Rough-Estimate';
+    return `${prefix}-${saved.billNumber}.pdf`.replace(/[<>:"/\\|?*]+/g, '-');
+  };
+
+  const fetchArchivedBillBlob = async (
+    saved: SavedBillRecord
+  ): Promise<
+    { ok: true; blob: Blob; fileName: string } | { ok: false; status: number; error: string }
+  > => {
+    try {
+      if (!firebaseUser) {
+        return { ok: false, status: 401, error: 'Sign in required before downloading' };
+      }
+      const idToken = await firebaseUser.getIdToken();
+      const expectedFileName = getExpectedArchiveFileName(saved);
+      const res = await fetch('/api/bills/download-drive', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          fileId: saved.driveFileId || '',
+          fileName: expectedFileName,
+          billNumber: saved.billNumber,
+        }),
+      });
+
+      if (!res.ok) {
+        const errJson = (await res.json().catch(() => null)) as { error?: string } | null;
+        return { ok: false, status: res.status, error: errJson?.error || `HTTP ${res.status}` };
+      }
+
+      const blob = await res.blob();
+      const serverName = res.headers.get('X-Archive-File-Name') || expectedFileName;
+      return { ok: true, blob, fileName: serverName };
+    } catch {
+      return { ok: false, status: 0, error: 'Network error downloading PDF' };
+    }
+  };
+
+  // Fetch stored PDF from cloud archive; if an older bill isn't archived yet (404), upload it first then download from archive
+  const ensureAndFetchArchivedBillBlob = async (
+    saved: SavedBillRecord
+  ): Promise<{ ok: true; blob: Blob; fileName: string } | { ok: false; error: string }> => {
+    const firstTry = await fetchArchivedBillBlob(saved);
+    if (firstTry.ok || firstTry.status !== 404) {
+      return firstTry;
+    }
+
+    const uploadRes = await uploadBillPdfToArchive(
+      buildSavedBillPdfPayload(saved),
+      saved.billNumber,
+      saved.customerName
+    );
+    if (!uploadRes.ok) {
+      return { ok: false, error: uploadRes.error || firstTry.error };
+    }
+
+    await persistBillArchiveMetadata(saved.id, uploadRes.fileId, uploadRes.fileName);
+    return fetchArchivedBillBlob({
+      ...saved,
+      driveFileId: uploadRes.fileId || saved.driveFileId,
+      driveFileName: uploadRes.fileName || saved.driveFileName,
+    });
+  };
+
+  const handleDownloadSavedBill = async (saved: SavedBillRecord) => {
+    if (downloadingBillId) return;
+    setDownloadingBillId(saved.id);
+    try {
+      const result = await ensureAndFetchArchivedBillBlob(saved);
+      if (!result.ok) {
+        toast.error(result.error || 'Failed to download bill PDF from archive');
         return;
       }
-      const planText =
-        udhariRepaymentType === 'monthly_emi'
-          ? `Monthly EMI ${formatCurrency(udhariPreview.emiAmount)} × ${udhariPreview.monthsCount} mos`
-          : `Fixed Date (${udhariFixedDate})`;
-      const ok = await askConfirm({
-        title: 'Finalize & Add Balance to Udhari?',
-        message: `Remaining balance of ${formatCurrency(Math.round(totals.balanceDue))} will be added to Udhari with ${udhariPreview.ratePct}%${udhariRepaymentType === 'fixed_date' ? '' : '/mo'} biyaj (Total payable: ${formatCurrency(udhariPreview.totalPayable)}, ${planText}). Continue?`,
-        confirmLabel: 'Finalize & Add to Udhari',
-        variant: 'warning',
-      });
-      if (!ok) return;
-    } else {
-      const ok = await askConfirm({
-        title: 'Confirm Finalize Bill',
-        message: `Finalize ${billType === 'gst_invoice' ? 'GST Tax Invoice' : 'Rough Estimate'} for ${formatCurrency(totals.totalAmount)}?`,
-        confirmLabel: 'Finalize Bill',
-      });
-      if (!ok) return;
+      triggerBlobDownload(result.blob, result.fileName);
+      toast.success(`Downloaded ${result.fileName}`);
+    } finally {
+      setDownloadingBillId(null);
     }
-    setIsFinalized(true);
-    toast.success('Bill finalized!');
   };
 
-  const printBill = () => {
-    setPrintDate(new Date().toLocaleDateString('en-IN'));
-    setPrintMode(true);
-    setTimeout(() => {
-      window.print();
-      setPrintMode(false);
-    }, 100);
-  };
-
-  const downloadPDF = () => {
-    if (!items || items.length === 0) {
-      toast.error('Add at least one item before downloading PDF');
-      return;
-    }
+  const printSavedBill = async (saved: SavedBillRecord) => {
+    if (printingBillId) return;
+    setPrintingBillId(saved.id);
     try {
-      const pdfItems = items.map((item) => {
-        const calc = calculateItemTotals(item);
-        return {
-          productCode: item.productCode,
-          huid: item.huid,
-          category: item.category || 'Item',
-          metal: item.metal || '',
-          purity: item.purity || '',
-          grossWeight: Number(item.grossWeight) || 0,
-          stoneWeight: Number(item.stoneWeight) || 0,
-          netWeight: calc.netWeight,
-          rate: Number(item.rate) || 0,
-          metalValue: calc.metalValue,
-          makingAmount: calc.makingAmount,
-          makingCharges: item.makingCharges,
-          makingType: item.makingType,
-          discountAmount: calc.discountAmount,
-          taxableValue: calc.taxableValue,
-          totalAmount: calc.totalAmount,
-        };
-      });
+      const result = await fetchArchivedBillBlob(saved);
+      if (!result.ok) {
+        toast.error(result.error || 'Bill PDF not found in archive. Click Upload PDF first.');
+        return;
+      }
 
-      const pdfPayments = payments
-        .filter((p) => p.method !== 'credit')
-        .map((p) => ({
-          method: p.method,
-          amount: Number(p.amount) || 0,
-          reference: p.reference,
-        }));
+      const pdfUrl = URL.createObjectURL(result.blob);
+      const iframe = document.createElement('iframe');
+      iframe.style.position = 'fixed';
+      iframe.style.right = '0';
+      iframe.style.bottom = '0';
+      iframe.style.width = '0';
+      iframe.style.height = '0';
+      iframe.style.border = '0';
+      iframe.style.visibility = 'hidden';
 
-      const udhariSummaryText =
-        totals.balanceDue > 0
-          ? udhariRepaymentType === 'monthly_emi'
-            ? `Balance Rs. ${Math.round(totals.balanceDue).toLocaleString('en-IN')} | Biyaj ${udhariPreview.ratePct}%/mo | EMI Rs. ${udhariPreview.emiAmount.toLocaleString('en-IN')} x ${udhariPreview.monthsCount} mos (Payable Rs. ${udhariPreview.totalPayable.toLocaleString('en-IN')})`
-            : `Balance Rs. ${Math.round(totals.balanceDue).toLocaleString('en-IN')} | Biyaj ${udhariPreview.ratePct}% | Due ${udhariFixedDate || '30 days'} (Payable Rs. ${udhariPreview.totalPayable.toLocaleString('en-IN')})`
-          : undefined;
+      const cleanup = () => {
+        iframe.remove();
+        URL.revokeObjectURL(pdfUrl);
+      };
 
-      downloadBillPDF({
-        billType,
-        billNumber: savedBillNumber || undefined,
-        dateStr: new Date().toLocaleDateString('en-IN'),
-        statusLabel: isFinalized ? 'Finalized' : 'Draft',
-        branchName: activeBranch?.name || 'Sandeep Jewellers',
-        branchAddress: activeBranch?.address,
-        branchPhone: activeBranch?.phone,
-        branchGstin: activeBranch?.gstin,
-        customerName: customerNameVal,
-        customerMobile: customerMobileVal,
-        customerAddress: customerAddressVal,
-        customerPan: customerPanVal,
-        customerGstin: customerGstinVal,
-        items: pdfItems,
-        payments: pdfPayments,
-        subtotal: totals.subtotal,
-        totalDiscount: totals.totalDiscount,
-        taxableValue: totals.taxableValue,
-        cgst: totals.cgst,
-        sgst: totals.sgst,
-        igst: totals.igst,
-        totalTax: totals.totalTax,
-        totalAmount: totals.totalAmount,
-        paidAmount: totals.paidAmount,
-        balanceDue: totals.balanceDue,
-        udhariSummary: udhariSummaryText,
-        notes: billNotesVal,
-      });
-      toast.success('Bill PDF downloaded!');
-    } catch {
-      toast.error('Failed to generate bill PDF');
+      iframe.onload = () => {
+        setTimeout(() => {
+          try {
+            const win = iframe.contentWindow;
+            if (!win) {
+              window.open(pdfUrl, '_blank');
+              setTimeout(() => cleanup(), 60000);
+              return;
+            }
+            win.addEventListener('afterprint', () => setTimeout(cleanup, 500), { once: true });
+            win.focus();
+            win.print();
+            setTimeout(cleanup, 60000);
+          } catch {
+            window.open(pdfUrl, '_blank');
+            setTimeout(cleanup, 60000);
+          }
+        }, 250);
+      };
+
+      iframe.src = pdfUrl;
+      document.body.appendChild(iframe);
+    } finally {
+      setPrintingBillId(null);
     }
   };
 
-  const shareWhatsApp = () => {
-    const message = `${billType === 'gst_invoice' ? 'GST Invoice' : 'Rough Estimate'} - Total: ${formatCurrency(totals.totalAmount)}`;
-    const url = `https://wa.me/?text=${encodeURIComponent(message)}`;
-    window.open(url, '_blank');
+  const shareSavedBillWhatsApp = async (saved: SavedBillRecord) => {
+    if (sharingBillId) return;
+    setSharingBillId(saved.id);
+    try {
+      const branch = branches.find((b) => b.id === saved.branchId);
+      const shopName = branch?.name || activeBranch?.name || 'Sandeep Jewellers';
+      const billLabel = saved.type === 'gst_invoice' ? 'GST Tax Invoice' : 'Rough Estimate';
+      const itemLines = (saved.items || [])
+        .map((it, idx) => {
+          const calc = calculateItemTotals(it);
+          return `${idx + 1}. ${it.category || 'Item'} (${[it.metal, it.purity].filter(Boolean).join(' ') || '-'}) • Net ${formatWeight(calc.netWeight)} • ${formatCurrency(calc.totalAmount)}`;
+        })
+        .join('\n');
+
+      const paymentSummary =
+        saved.balanceDue > 0
+          ? `Amount Received: ${formatCurrency(saved.paidAmount)}\nRemaining Amount: ${formatCurrency(saved.balanceDue)} (${saved.paidAmount > 0 ? 'Partially Paid' : 'Balance Due'})`
+          : `Amount Received: ${formatCurrency(saved.paidAmount)} (Paid in Full)`;
+
+      const message = [
+        `Namaste ${saved.customerName || 'Customer'},`,
+        `Thank you for shopping with *${shopName}*!`,
+        '',
+        `*${billLabel}*`,
+        `Bill No: *${saved.billNumber}*`,
+        `Date: ${formatDate(saved.createdAt)}`,
+        ...(itemLines ? ['', '*Items:*', itemLines] : []),
+        '',
+        `*Grand Total: ${formatCurrency(saved.totalAmount)}*`,
+        paymentSummary,
+        '',
+        `For any queries, please reply to this message.`,
+        `Regards, ${shopName}`,
+      ].join('\n');
+
+      // Retrieve the stored PDF from archive (uploading first if missing on an older bill)
+      let pdfBlob: Blob;
+      let pdfFileName: string;
+      const archiveRes = await ensureAndFetchArchivedBillBlob(saved);
+      if (archiveRes.ok) {
+        pdfBlob = archiveRes.blob;
+        pdfFileName = archiveRes.fileName;
+      } else {
+        const localFallback = await getBillPDFBlob(buildSavedBillPdfPayload(saved));
+        pdfBlob = localFallback.blob;
+        pdfFileName = localFallback.fileName;
+      }
+
+      const pdfFile = new File([pdfBlob], pdfFileName, { type: 'application/pdf' });
+      const nav = typeof navigator !== 'undefined' ? navigator : null;
+      if (nav && typeof nav.canShare === 'function' && nav.canShare({ files: [pdfFile] })) {
+        try {
+          await nav.share({
+            files: [pdfFile],
+            title: `${billLabel} ${saved.billNumber}`,
+            text: message,
+          });
+          toast.success(`Shared ${pdfFileName}`);
+          return;
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            return;
+          }
+          // Fall through to desktop flow if native share fails
+        }
+      }
+
+      // Desktop fallback: download archived PDF so user can drop/attach it directly into the opened WhatsApp chat
+      triggerBlobDownload(pdfBlob, pdfFileName);
+      if (nav?.clipboard?.writeText) {
+        await nav.clipboard.writeText(message).catch(() => {});
+      }
+
+      const digits = (saved.customerMobile || '').replace(/\D/g, '');
+      const phone = digits.length === 10 ? `91${digits}` : digits;
+      const url = phone
+        ? `https://wa.me/${phone}?text=${encodeURIComponent(message)}`
+        : `https://wa.me/?text=${encodeURIComponent(message)}`;
+      window.open(url, '_blank');
+      toast.success(`PDF downloaded (${pdfFileName}) — attach it in the WhatsApp chat!`);
+    } finally {
+      setSharingBillId(null);
+    }
+  };
+
+  const buildCurrentBillPdfPayload = (
+    billNumberOverride?: string,
+    forceFinalized?: boolean
+  ): BillPdfPayload => {
+    const pdfItems = items.map((item) => {
+      const calc = calculateItemTotals(item);
+      return {
+        productCode: item.productCode,
+        huid: item.huid,
+        category: item.category || 'Item',
+        metal: item.metal || '',
+        purity: item.purity || '',
+        grossWeight: Number(item.grossWeight) || 0,
+        stoneWeight: Number(item.stoneWeight) || 0,
+        netWeight: calc.netWeight,
+        rate: Number(item.rate) || 0,
+        metalValue: calc.metalValue,
+        makingAmount: calc.makingAmount,
+        makingCharges: item.makingCharges,
+        makingType: item.makingType,
+        discountAmount: calc.discountAmount,
+        taxableValue: calc.taxableValue,
+        totalAmount: calc.totalAmount,
+      };
+    });
+
+    const pdfPayments = payments
+      .filter((p) => p.method !== 'credit')
+      .map((p) => ({
+        method: p.method,
+        amount: Number(p.amount) || 0,
+        reference: p.reference,
+      }));
+
+    const udhariSummaryText =
+      totals.balanceDue > 0
+        ? udhariRepaymentType === 'monthly_emi'
+          ? `Balance Rs. ${Math.round(totals.balanceDue).toLocaleString('en-IN')} | Biyaj ${udhariPreview.ratePct}%/mo | EMI Rs. ${udhariPreview.emiAmount.toLocaleString('en-IN')} x ${udhariPreview.monthsCount} mos (Payable Rs. ${udhariPreview.totalPayable.toLocaleString('en-IN')})`
+          : `Balance Rs. ${Math.round(totals.balanceDue).toLocaleString('en-IN')} | Biyaj ${udhariPreview.ratePct}% | Due ${udhariFixedDate || '30 days'} (Payable Rs. ${udhariPreview.totalPayable.toLocaleString('en-IN')})`
+        : undefined;
+
+    return {
+      billType,
+      billNumber: billNumberOverride || savedBillNumber || undefined,
+      dateStr: new Date().toLocaleDateString('en-IN'),
+      statusLabel: forceFinalized || isFinalized ? 'Finalized' : 'Draft',
+      branchName: activeBranch?.name || 'Sandeep Jewellers',
+      branchAddress: activeBranch?.address,
+      branchPhone: activeBranch?.phone,
+      branchGstin: activeBranch?.gstin,
+      customerName: customerNameVal,
+      customerMobile: customerMobileVal,
+      customerAddress: customerAddressVal,
+      customerPan: customerPanVal,
+      customerGstin: customerGstinVal,
+      items: pdfItems,
+      payments: pdfPayments,
+      subtotal: totals.subtotal,
+      totalDiscount: totals.totalDiscount,
+      taxableValue: totals.taxableValue,
+      cgst: totals.cgst,
+      sgst: totals.sgst,
+      igst: totals.igst,
+      totalTax: totals.totalTax,
+      totalAmount: totals.totalAmount,
+      paidAmount: totals.paidAmount,
+      balanceDue: totals.balanceDue,
+      udhariSummary: udhariSummaryText,
+      notes: billNotesVal,
+    };
   };
 
   const resetForm = () => {
@@ -1007,178 +1461,314 @@ export default function BillingPage() {
     setUdhariMonths(3);
   };
 
-  // Render bill for printing
-  if (printMode) {
-    return (
-      <div className="p-6 sm:p-8 max-w-4xl mx-auto bg-white text-[var(--color-charcoal)]">
-        <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-[var(--color-border)] pb-4 mb-4">
-          <div>
-            <h1 className="text-2xl font-heading font-bold">
-              {billType === 'gst_invoice' ? 'GST TAX INVOICE' : 'ROUGH ESTIMATE'}
-            </h1>
-            <p className="text-sm text-[var(--color-charcoal-light)]">
-              {activeBranch?.name || 'Sandeep Jewellers'}
-              {activeBranch?.address ? ` • ${activeBranch.address}` : ''}
-            </p>
-            {isGstBill && activeBranch?.gstin && (
-              <p className="text-xs font-mono text-[var(--color-charcoal-light)]">GSTIN: {activeBranch.gstin}</p>
-            )}
-          </div>
-          <div className="text-right text-sm">
-            <p><strong>Date:</strong> {printDate}</p>
-            <p><strong>Status:</strong> {isFinalized ? 'Finalized' : 'Draft'}</p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-[var(--color-ivory)] rounded-lg border border-[var(--color-border)] text-sm mb-4">
-          <div>
-            <p><strong>Customer:</strong> {customerNameVal || '-'}</p>
-            <p><strong>Mobile:</strong> {customerMobileVal || '-'}</p>
-            {customerAddressVal && <p><strong>Address:</strong> {customerAddressVal}</p>}
-          </div>
-          <div className="sm:text-right">
-            {customerPanVal && <p><strong>PAN:</strong> {customerPanVal}</p>}
-            {isGstBill && customerGstinVal && <p><strong>GSTIN:</strong> {customerGstinVal}</p>}
-          </div>
-        </div>
-
-        <table className="w-full border-collapse text-xs sm:text-sm">
-          <thead>
-            <tr className="border-b-2 border-[var(--color-border)] bg-[var(--color-cream)]">
-              <th className="text-left p-2">#</th>
-              <th className="text-left p-2">Item / Details</th>
-              <th className="text-right p-2">Gross Wt</th>
-              <th className="text-right p-2">Stone Wt</th>
-              <th className="text-right p-2">Net Wt</th>
-              <th className="text-right p-2">Rate/g</th>
-              <th className="text-right p-2">Metal Val</th>
-              <th className="text-right p-2">Making</th>
-              <th className="text-right p-2">Disc</th>
-              <th className="text-right p-2">{isGstBill ? 'Taxable' : 'Net Amount'}</th>
-              <th className="text-right p-2">Total</th>
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((item, i) => {
-              const t = calculateItemTotals(item);
-              return (
-                <tr key={i} className="border-b border-[var(--color-border)]">
-                  <td className="p-2">{i + 1}</td>
-                  <td className="p-2">
-                    <div className="font-medium">
-                      {item.category || 'Item'} ({[item.metal, item.purity].filter(Boolean).join(' ') || '-'})
-                    </div>
-                    <div className="text-xs text-[var(--color-charcoal-light)]">
-                      {item.productCode ? `Code: ${item.productCode}` : ''}
-                      {item.huid ? `${item.productCode ? ' • ' : ''}HUID: ${item.huid}` : ''}
-                    </div>
-                  </td>
-                  <td className="text-right p-2 tabular-nums">{formatWeight(item.grossWeight || 0)}</td>
-                  <td className="text-right p-2 tabular-nums">{formatWeight(item.stoneWeight || 0)}</td>
-                  <td className="text-right p-2 tabular-nums font-medium">{formatWeight(t.netWeight)}</td>
-                  <td className="text-right p-2 tabular-nums">{formatCurrency(item.rate || 0)}</td>
-                  <td className="text-right p-2 tabular-nums">{formatCurrency(t.metalValue)}</td>
-                  <td className="text-right p-2 tabular-nums">
-                    {formatCurrency(t.makingAmount)}
-                    {item.makingType === 'percentage' && item.makingCharges ? ` (${item.makingCharges}%)` : ''}
-                  </td>
-                  <td className="text-right p-2 tabular-nums text-[var(--color-error)]">
-                    {t.discountAmount > 0 ? `-${formatCurrency(t.discountAmount)}` : '-'}
-                  </td>
-                  <td className="text-right p-2 tabular-nums">{formatCurrency(t.taxableValue)}</td>
-                  <td className="text-right p-2 tabular-nums font-semibold">{formatCurrency(t.totalAmount)}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-
-        <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
-          <div className="space-y-1">
-            {payments.length > 0 && (
-              <div>
-                <p className="font-semibold mb-1">Payments:</p>
-                {payments.map((p, idx) => (
-                  <p key={idx} className="text-xs">
-                    {p.method.toUpperCase()}: {formatCurrency(p.amount || 0)}
-                    {p.reference ? ` (Ref: ${p.reference})` : ''}
-                  </p>
-                ))}
-              </div>
-            )}
-            {billNotesVal && <p className="text-xs text-[var(--color-charcoal-light)]">Notes: {billNotesVal}</p>}
-          </div>
-          <div className="space-y-1 text-right">
-            <p>Subtotal: <strong>{formatCurrency(totals.subtotal)}</strong></p>
-            <p className="text-[var(--color-error)]">Total Discount: <strong>-{formatCurrency(totals.totalDiscount)}</strong></p>
-            <p>{isGstBill ? 'Taxable Value' : 'Net Amount'}: <strong>{formatCurrency(totals.taxableValue)}</strong></p>
-            {isGstBill && (
-              <>
-                <p>CGST (1.5%): {formatCurrency(totals.cgst)} | SGST (1.5%): {formatCurrency(totals.sgst)} | IGST (3%): {formatCurrency(totals.igst)}</p>
-                <p>Total Tax: <strong>{formatCurrency(totals.totalTax)}</strong></p>
-              </>
-            )}
-            <p className="text-lg font-bold border-t border-[var(--color-border)] pt-1">
-              Grand Total: {formatCurrency(totals.totalAmount)}
-            </p>
-            <p>Paid: {formatCurrency(totals.paidAmount)} | Balance Due: {formatCurrency(Math.max(0, totals.balanceDue))}</p>
-            <p className="text-xs text-[var(--color-charcoal-light)]">{numberToWords(Math.round(totals.totalAmount))}</p>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <MainLayout pageLoading={loading} loadingLabel="Billing">
-      <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
-        {/* Header */}
+      <div className="space-y-6">
+        {/* Header & Page Tabs */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
             <h1 className="text-2xl lg:text-3xl font-heading font-semibold text-[var(--color-charcoal)]">
-              {billType === 'gst_invoice' ? 'GST Tax Invoice' : 'Rough Estimate'}
+              {activeBillingTab === 'bills'
+                ? 'All Bills'
+                : billType === 'gst_invoice'
+                ? 'GST Tax Invoice'
+                : 'Rough Estimate'}
             </h1>
             <p className="text-[var(--color-charcoal-light)] mt-1">
-              {billType === 'gst_invoice' ? 'Create official GST tax invoice' : 'Create non-GST rough estimate'}
+              {activeBillingTab === 'bills'
+                ? 'View all finalized bills, customer amounts, and download PDFs'
+                : billType === 'gst_invoice'
+                ? 'Create official GST tax invoice'
+                : 'Create non-GST rough estimate'}
             </p>
           </div>
-          <div className="inline-flex flex-wrap items-center gap-2 bg-white p-1.5 rounded-lg border border-[var(--color-border)] self-start sm:self-auto">
-            <label
-              className={cn(
-                'flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium cursor-pointer transition-colors',
-                billType === 'gst_invoice'
-                  ? 'bg-[var(--color-champagne)] text-[var(--color-antique-gold)]'
-                  : 'text-[var(--color-charcoal-light)]'
-              )}
-            >
-              <input
-                type="radio"
-                value="gst_invoice"
-                checked={billType === 'gst_invoice'}
-                onChange={() => { setBillType('gst_invoice'); setValue('billType', 'gst_invoice'); }}
-                className="sr-only"
-              />
-              GST Invoice
-            </label>
-            <label
-              className={cn(
-                'flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium cursor-pointer transition-colors',
-                billType === 'rough_estimate'
-                  ? 'bg-[var(--color-champagne)] text-[var(--color-antique-gold)]'
-                  : 'text-[var(--color-charcoal-light)]'
-              )}
-            >
-              <input
-                type="radio"
-                value="rough_estimate"
-                checked={billType === 'rough_estimate'}
-                onChange={() => { setBillType('rough_estimate'); setValue('billType', 'rough_estimate'); }}
-                className="sr-only"
-              />
-              Rough Estimate
-            </label>
+          <div className="flex flex-wrap items-center gap-3 self-start sm:self-auto">
+            {activeBillingTab === 'create' && (
+              <div className="inline-flex flex-wrap items-center gap-2 bg-white p-1.5 rounded-lg border border-[var(--color-border)]">
+                <label
+                  className={cn(
+                    'flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium cursor-pointer transition-colors',
+                    billType === 'gst_invoice'
+                      ? 'bg-[var(--color-champagne)] text-[var(--color-antique-gold)]'
+                      : 'text-[var(--color-charcoal-light)]'
+                  )}
+                >
+                  <input
+                    type="radio"
+                    value="gst_invoice"
+                    checked={billType === 'gst_invoice'}
+                    onChange={() => { setBillType('gst_invoice'); setValue('billType', 'gst_invoice'); }}
+                    className="sr-only"
+                  />
+                  GST Invoice
+                </label>
+                <label
+                  className={cn(
+                    'flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium cursor-pointer transition-colors',
+                    billType === 'rough_estimate'
+                      ? 'bg-[var(--color-champagne)] text-[var(--color-antique-gold)]'
+                      : 'text-[var(--color-charcoal-light)]'
+                  )}
+                >
+                  <input
+                    type="radio"
+                    value="rough_estimate"
+                    checked={billType === 'rough_estimate'}
+                    onChange={() => { setBillType('rough_estimate'); setValue('billType', 'rough_estimate'); }}
+                    className="sr-only"
+                  />
+                  Rough Estimate
+                </label>
+              </div>
+            )}
           </div>
         </div>
+
+        {/* Billing Tabs */}
+        <div className="border-b border-[var(--color-border)] bg-white rounded-t-xl px-4">
+          <nav className="flex gap-2 overflow-x-auto overflow-y-hidden" role="tablist">
+            <button
+              type="button"
+              onClick={() => setActiveBillingTab('create')}
+              className={cn(
+                'flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 transition-all whitespace-nowrap',
+                activeBillingTab === 'create'
+                  ? 'border-[var(--color-primary)] text-[var(--color-primary)]'
+                  : 'border-transparent text-[var(--color-charcoal-light)] hover:text-[var(--color-charcoal)]'
+              )}
+            >
+              <Receipt className="w-4 h-4" />
+              Create Bill
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveBillingTab('bills')}
+              className={cn(
+                'flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 transition-all whitespace-nowrap',
+                activeBillingTab === 'bills'
+                  ? 'border-[var(--color-primary)] text-[var(--color-primary)]'
+                  : 'border-transparent text-[var(--color-charcoal-light)] hover:text-[var(--color-charcoal)]'
+              )}
+            >
+              <FileText className="w-4 h-4" />
+              Bills ({billsList.length})
+            </button>
+          </nav>
+        </div>
+
+        {activeBillingTab === 'bills' ? (
+          <div className="space-y-4">
+            <div className="card p-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--color-charcoal-light)] pointer-events-none" />
+                  <input
+                    type="search"
+                    value={billsSearchQuery}
+                    onChange={(e) => {
+                      setBillsSearchQuery(e.target.value);
+                      billsPagination.setCurrentPage(1);
+                    }}
+                    placeholder="Search by bill #, customer name, or mobile..."
+                    className="input pl-10"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={billsTypeFilter}
+                    onChange={(e) => {
+                      setBillsTypeFilter(e.target.value as 'all' | 'gst_invoice' | 'rough_estimate');
+                      billsPagination.setCurrentPage(1);
+                    }}
+                    className="input w-full sm:w-auto"
+                  >
+                    <option value="all">All Bill Types</option>
+                    <option value="gst_invoice">GST Invoice</option>
+                    <option value="rough_estimate">Rough Estimate</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const rows = filteredSavedBills.map((b) => ({
+                        'Bill #': b.billNumber,
+                        Date: formatDate(b.createdAt),
+                        Type: b.type === 'gst_invoice' ? 'GST Invoice' : 'Rough Estimate',
+                        'Customer Name': b.customerName,
+                        Mobile: b.customerMobile,
+                        Items: (b.items || []).length,
+                        'Total Amount': b.totalAmount,
+                        'Amount Received': b.paidAmount,
+                        'Remaining Amount': b.balanceDue,
+                        'Payment Status': b.balanceDue > 0 ? (b.paidAmount > 0 ? 'Partially Paid' : 'Unpaid') : 'Paid',
+                        Status: b.status,
+                      }));
+                      const ok = await exportToExcel(
+                        rows,
+                        `bills-${new Date().toISOString().split('T')[0]}.xlsx`,
+                        'Bills'
+                      );
+                      if (ok) toast.success('Bills exported to Excel!');
+                      else toast.error('No bills to export');
+                    }}
+                    className="btn-secondary w-full sm:w-auto"
+                  >
+                    <Download className="w-4 h-4" />
+                    Export Excel
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="card p-0 overflow-hidden">
+              {filteredSavedBills.length === 0 ? (
+                <div className="p-12 text-center space-y-3">
+                  <FileText className="w-10 h-10 mx-auto text-[var(--color-antique-gold)] opacity-70" />
+                  <p className="font-medium text-[var(--color-charcoal)]">No bills found</p>
+                  <p className="text-sm text-[var(--color-charcoal-light)]">
+                    Finalized bills and estimates will appear here with customer details and amounts.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="table-container border-0">
+                    <table className="table">
+                      <thead>
+                        <tr>
+                          <th>Bill #</th>
+                          <th>Date</th>
+                          <th>Customer Name</th>
+                          <th>Type</th>
+                          <th className="text-center">Items</th>
+                          <th className="text-right">Total Amount</th>
+                          <th className="text-right">Amount Received</th>
+                          <th className="text-right">Remaining Amount</th>
+                          <th>Status</th>
+                          <th className="text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {billsPagination.paginatedItems.map((b) => (
+                          <tr key={b.id}>
+                            <td className="font-mono font-semibold text-[var(--color-antique-gold)]">
+                              {b.billNumber}
+                            </td>
+                            <td className="text-sm">{formatDate(b.createdAt)}</td>
+                            <td>
+                              <div className="font-medium text-[var(--color-charcoal)]">{b.customerName}</div>
+                              <div className="text-xs text-[var(--color-charcoal-light)]">{b.customerMobile}</div>
+                            </td>
+                            <td>
+                              <span className={cn('badge', b.type === 'gst_invoice' ? 'badge-primary' : 'badge-neutral')}>
+                                {b.type === 'gst_invoice' ? 'GST Invoice' : 'Rough Estimate'}
+                              </span>
+                            </td>
+                            <td className="text-center">{(b.items || []).length}</td>
+                            <td className="text-right font-semibold text-[var(--color-charcoal)] tabular-nums">
+                              {formatCurrency(b.totalAmount)}
+                            </td>
+                            <td className="text-right text-[var(--color-success)] font-medium tabular-nums">
+                              {formatCurrency(b.paidAmount)}
+                            </td>
+                            <td
+                              className={cn(
+                                'text-right font-semibold tabular-nums',
+                                b.balanceDue > 0 ? 'text-[var(--color-error)]' : 'text-[var(--color-success)]'
+                              )}
+                            >
+                              {formatCurrency(b.balanceDue)}
+                            </td>
+                            <td>
+                              {b.balanceDue > 0 ? (
+                                <span className="badge badge-warning">
+                                  {b.paidAmount > 0 ? 'Partially Paid' : 'Unpaid'}
+                                </span>
+                              ) : (
+                                <span className="badge badge-success capitalize">Paid</span>
+                              )}
+                            </td>
+                            <td>
+                              <div className="flex items-center justify-end gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => setViewingBill(b)}
+                                  className="btn-ghost p-1.5"
+                                  title="View Bill Details"
+                                >
+                                  <Eye className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={uploadingBillId === b.id}
+                                  onClick={() => handleUploadSavedBill(b)}
+                                  className="btn-ghost p-1.5 text-[var(--color-info)]"
+                                  title="Upload PDF"
+                                >
+                                  {uploadingBillId === b.id ? (
+                                    <Loader2 className="w-4 h-4 animate-spin" />
+                                  ) : (
+                                    <UploadCloud className="w-4 h-4" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={downloadingBillId === b.id}
+                                  onClick={() => handleDownloadSavedBill(b)}
+                                  className="btn-ghost p-1.5 text-[var(--color-antique-gold)]"
+                                  title="Download PDF"
+                                >
+                                  {downloadingBillId === b.id ? (
+                                    <Loader2 className="w-4 h-4 animate-spin" />
+                                  ) : (
+                                    <Download className="w-4 h-4" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={printingBillId === b.id}
+                                  onClick={() => printSavedBill(b)}
+                                  className="btn-ghost p-1.5 text-[var(--color-charcoal)]"
+                                  title="Print Bill"
+                                >
+                                  {printingBillId === b.id ? (
+                                    <Loader2 className="w-4 h-4 animate-spin" />
+                                  ) : (
+                                    <Printer className="w-4 h-4" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={sharingBillId === b.id}
+                                  onClick={() => shareSavedBillWhatsApp(b)}
+                                  className="btn-ghost p-1.5 text-[var(--color-success)]"
+                                  title="Share on WhatsApp"
+                                >
+                                  {sharingBillId === b.id ? (
+                                    <Loader2 className="w-4 h-4 animate-spin" />
+                                  ) : (
+                                    <Share2 className="w-4 h-4" />
+                                  )}
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <Pagination
+                    currentPage={billsPagination.currentPage}
+                    totalItems={billsPagination.totalItems}
+                    pageSize={billsPagination.pageSize}
+                    onPageChange={billsPagination.setCurrentPage}
+                    onPageSizeChange={billsPagination.setPageSize}
+                    itemLabel="bills"
+                  />
+                </>
+              )}
+            </div>
+          </div>
+        ) : (
+        <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
 
         {/* Customer Section */}
         <div className="card">
@@ -2115,13 +2705,13 @@ export default function BillingPage() {
 
                 <div className="border-t border-[var(--color-border-light)] pt-3 space-y-1 text-xs">
                   <div className="flex justify-between">
-                    <span className="text-[var(--color-charcoal-light)]">Paid Amount</span>
+                    <span className="text-[var(--color-charcoal-light)]">Amount Received</span>
                     <span className="font-semibold text-[var(--color-success)] tabular-nums">
                       {formatCurrency(totals.paidAmount)}
                     </span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-[var(--color-charcoal-light)]">Balance Due</span>
+                    <span className="text-[var(--color-charcoal-light)]">Remaining Amount</span>
                     <span
                       className={cn(
                         'font-semibold tabular-nums',
@@ -2361,7 +2951,7 @@ export default function BillingPage() {
         </div>
 
         {/* Actions */}
-        <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2.5 sm:gap-3 sm:justify-end pt-4 border-t border-[var(--color-border)]">
+        <div className="flex flex-wrap gap-3 justify-end pt-4 border-t border-[var(--color-border)]">
           <button
             type="button"
             onClick={resetForm}
@@ -2371,64 +2961,183 @@ export default function BillingPage() {
             <RotateCcw className="w-4 h-4" />
             New Bill
           </button>
-          <button
-            type="button"
-            onClick={downloadPDF}
-            className="btn-secondary"
-            disabled={isSubmitting || items.length === 0}
-          >
-            <Download className="w-4 h-4" />
-            Download PDF
-          </button>
-          <button
-            type="button"
-            onClick={printBill}
-            className="btn-secondary"
-            disabled={isSubmitting || items.length === 0}
-          >
-            <Printer className="w-4 h-4" />
-            Print
-          </button>
-          <button
-            type="button"
-            onClick={shareWhatsApp}
-            className="btn-secondary"
-            disabled={isSubmitting || items.length === 0}
-          >
-            <Share2 className="w-4 h-4" />
-            WhatsApp
-          </button>
           {!isFinalized ? (
             <button
-              type="button"
-              onClick={finalizeBill}
-              className="btn-primary col-span-2 sm:col-span-1"
-              disabled={isSubmitting || items.length === 0}
-            >
-              <CheckCircle className="w-4 h-4" />
-              Finalize Bill
-            </button>
-          ) : (
-            <button
               type="submit"
-              className="btn-primary col-span-2 sm:col-span-1"
-              disabled={isSubmitting}
+              className="btn-primary"
+              disabled={isSubmitting || items.length === 0}
             >
               {isSubmitting ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  Saving Bill...
+                  Finalizing & Uploading...
                 </>
               ) : (
                 <>
-                  <Save className="w-4 h-4" />
-                  Save Bill
+                  <CheckCircle className="w-4 h-4" />
+                  Finalize Bill
                 </>
               )}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setActiveBillingTab('bills')}
+              className="btn-primary"
+            >
+              <CheckCircle className="w-4 h-4" />
+              Finalized {savedBillNumber ? `(#${savedBillNumber})` : ''} — View in Bills
             </button>
           )}
         </div>
       </form>
+        )}
+      </div>
+
+      {/* View Saved Bill Modal */}
+      {viewingBill && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-4">
+          <div className="bg-white rounded-xl shadow-[var(--shadow-strong)] max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="flex items-center justify-between border-b border-[var(--color-border)] px-4 sm:px-6 py-4 shrink-0">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono font-semibold text-sm text-[var(--color-antique-gold)]">
+                    {viewingBill.billNumber}
+                  </span>
+                  <span className={cn('badge', viewingBill.type === 'gst_invoice' ? 'badge-primary' : 'badge-neutral')}>
+                    {viewingBill.type === 'gst_invoice' ? 'GST Invoice' : 'Rough Estimate'}
+                  </span>
+                </div>
+                <p className="text-xs text-[var(--color-charcoal-light)] mt-0.5">
+                  {formatDate(viewingBill.createdAt)} • {viewingBill.customerName} ({viewingBill.customerMobile})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewingBill(null)}
+                className="text-[var(--color-charcoal-light)] hover:text-[var(--color-error)] p-1"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="px-4 sm:px-6 py-4 space-y-4 overflow-y-auto flex-1 min-h-0">
+              <div className="table-container">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>Item</th>
+                      <th className="text-right">Net Wt</th>
+                      <th className="text-right">Rate/g</th>
+                      <th className="text-right">Total</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(viewingBill.items || []).map((item, idx) => {
+                      const calc = calculateItemTotals(item);
+                      return (
+                        <tr key={idx}>
+                          <td>{idx + 1}</td>
+                          <td>
+                            <div className="font-medium text-[var(--color-charcoal)]">
+                              {item.category} ({[item.metal, item.purity].filter(Boolean).join(' ')})
+                            </div>
+                            {item.productCode && (
+                              <div className="text-xs text-[var(--color-charcoal-light)] font-mono">
+                                {item.productCode}
+                              </div>
+                            )}
+                          </td>
+                          <td className="text-right tabular-nums">{formatWeight(calc.netWeight)}</td>
+                          <td className="text-right tabular-nums">{formatCurrency(item.rate || 0)}</td>
+                          <td className="text-right font-semibold tabular-nums">
+                            {formatCurrency(calc.totalAmount)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 rounded-lg bg-[var(--color-ivory)] border border-[var(--color-border)] text-sm">
+                <div>
+                  <p className="text-xs text-[var(--color-charcoal-light)]">Total Amount</p>
+                  <p className="font-bold text-[var(--color-charcoal)] text-base tabular-nums">
+                    {formatCurrency(viewingBill.totalAmount)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-[var(--color-charcoal-light)]">Amount Received</p>
+                  <p className="font-bold text-[var(--color-success)] text-base tabular-nums">
+                    {formatCurrency(viewingBill.paidAmount)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-[var(--color-charcoal-light)]">Remaining Amount</p>
+                  <p
+                    className={cn(
+                      'font-bold text-base tabular-nums',
+                      viewingBill.balanceDue > 0 ? 'text-[var(--color-error)]' : 'text-[var(--color-success)]'
+                    )}
+                  >
+                    {formatCurrency(viewingBill.balanceDue)}
+                  </p>
+                </div>
+              </div>
+              {viewingBill.notes && (
+                <p className="text-xs text-[var(--color-charcoal-light)]">Notes: {viewingBill.notes}</p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap justify-end gap-2.5 sm:gap-3 border-t border-[var(--color-border)] bg-[var(--color-ivory)]/60 px-4 sm:px-6 py-3.5 shrink-0">
+              <button type="button" onClick={() => setViewingBill(null)} className="btn-secondary">
+                Close
+              </button>
+              <button
+                type="button"
+                disabled={sharingBillId === viewingBill.id}
+                onClick={() => shareSavedBillWhatsApp(viewingBill)}
+                className="btn-secondary"
+              >
+                {sharingBillId === viewingBill.id ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Share2 className="w-4 h-4" />
+                )}
+                WhatsApp
+              </button>
+              <button
+                type="button"
+                disabled={printingBillId === viewingBill.id}
+                onClick={() => printSavedBill(viewingBill)}
+                className="btn-secondary"
+              >
+                {printingBillId === viewingBill.id ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Printer className="w-4 h-4" />
+                )}
+                Print
+              </button>
+              <button
+                type="button"
+                disabled={downloadingBillId === viewingBill.id}
+                onClick={() => handleDownloadSavedBill(viewingBill)}
+                className="btn-primary"
+              >
+                {downloadingBillId === viewingBill.id ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Download className="w-4 h-4" />
+                )}
+                Download PDF
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Customer Picker Modal */}
       {showCustomerModal && (
