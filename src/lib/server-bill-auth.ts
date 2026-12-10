@@ -83,9 +83,18 @@ export async function authorizeBillArchiveRequest(
   const folderId = process.env.GOOGLE_DRIVE_FOLDER_ID?.trim();
 
   if (!webhookUrl || !sharedSecret || !folderId) {
+    const missing: string[] = [];
+    if (!webhookUrl) missing.push('BILL_DRIVE_WEBHOOK_URL');
+    if (!sharedSecret) missing.push('BILL_DRIVE_SHARED_SECRET');
+    if (!folderId) missing.push('GOOGLE_DRIVE_FOLDER_ID');
     return {
       error: NextResponse.json(
-        { ok: false, configured: false, error: 'Cloud archive environment variables are not configured' },
+        {
+          ok: false,
+          configured: false,
+          missing,
+          error: `Missing server env vars: ${missing.join(', ')} (add in Vercel & redeploy)`,
+        },
         { status: 503 }
       ),
     };

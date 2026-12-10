@@ -112,6 +112,7 @@ export interface ProductImage {
 export interface Karigar {
   id: string;
   name: string;
+  role?: 'karigar' | 'supplier' | 'both';
   contact: string;
   address?: string;
   itemsSupplied: string[];
@@ -119,6 +120,7 @@ export interface Karigar {
   weightSummary: number;
   valueSummary: number;
   outstanding?: number;
+  notes?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -157,6 +159,8 @@ export interface Bill {
   customerSnapshot: Customer;
   items: BillItem[];
   subtotal: number;
+  hallmarkCharges?: number;
+  cadCharges?: number;
   totalDiscount: number;
   taxableValue: number;
   cgst: number;
@@ -189,7 +193,7 @@ export interface BillItem {
   netWeight: number;
   rate: number;
   makingCharges: number;
-  makingType: 'fixed' | 'percentage';
+  makingType: 'fixed' | 'per_gram' | 'percentage';
   otherCharges: OtherCharge[];
   discount: number;
   discountType: 'fixed' | 'percentage';
@@ -217,9 +221,9 @@ export interface Payment {
   id: string;
   billId?: string;
   customerId?: string;
-  type: 'sale' | 'udhari' | 'kitty' | 'girvi_principal' | 'girvi_interest' | 'order_advance' | 'customer_advance';
+  type: 'sale' | 'udhari' | 'kitty' | 'kitty_redemption' | 'girvi_principal' | 'girvi_interest' | 'order_advance' | 'customer_advance';
   amount: number;
-  method: 'cash' | 'upi' | 'bank_transfer' | 'card' | 'cheque' | 'credit' | 'other';
+  method: 'cash' | 'upi' | 'bank_transfer' | 'card' | 'cheque' | 'credit' | 'kitty_adjustment' | 'udhari_adjustment' | 'other';
   reference?: string;
   date: Date;
   branchId: string;
@@ -244,7 +248,7 @@ export interface CustomerLedgerEntry {
   amount: number;
   balance: number;
   referenceId: string;
-  referenceType: 'bill' | 'payment' | 'credit_note' | 'adjustment';
+  referenceType: 'bill' | 'payment' | 'credit_note' | 'adjustment' | 'kitty_redemption';
   date: Date;
   dueDate?: Date;
   notes?: string;
@@ -314,10 +318,14 @@ export interface KittyTransaction {
   amount: number;
   installmentNumber?: number;
   date: Date;
-  method: 'cash' | 'upi' | 'bank_transfer' | 'card' | 'cheque' | 'other';
+  method: 'cash' | 'upi' | 'bank_transfer' | 'card' | 'cheque' | 'kitty_adjustment' | 'udhari_adjustment' | 'other';
   reference?: string;
   notes?: string;
   billId?: string;
+  billNumber?: string;
+  redemptionMode?: 'purchase_item' | 'reduce_udhari' | 'udhari_and_purchase';
+  udhariAdjustedAmount?: number;
+  purchaseAppliedAmount?: number;
   createdAt: Date;
   createdBy: string;
 }

@@ -80,6 +80,13 @@ async function clearWithAdmin() {
     await batch.commit();
     console.log(`Reset ${seqSnap.size} numberSequences to 0`);
   }
+
+  // Clear sync manifest so connected clients fetch fresh empty state
+  const syncRef = db.collection('settings').doc('sync_versions');
+  if ((await syncRef.get()).exists) {
+    await syncRef.delete();
+    console.log('Cleared sync_versions manifest');
+  }
 }
 
 async function clearWithClient() {
@@ -140,6 +147,13 @@ async function clearWithClient() {
     console.log(`Reset ${seqSnap.size} numberSequences to 0`);
   } catch {
     // Ignore if rule blocks
+  }
+
+  try {
+    await deleteDoc(doc(db, 'settings', 'sync_versions'));
+    console.log('Cleared sync_versions manifest');
+  } catch {
+    // Ignore if absent
   }
 
   if (clientBlocked.length > 0) {

@@ -1,7 +1,7 @@
 // Billing Page - GST Invoice & Rough Estimate
 'use client';
 
-import React, { startTransition, useState, useEffect } from 'react';
+import React, { startTransition, useState, useEffect, useMemo } from 'react';
 import { MainLayout } from '@/components/layout/MainLayout';
 import { useForm, useFieldArray, Controller } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -51,7 +51,7 @@ const billItemSchema = z.object({
   netWeight: z.number().min(0, 'Net weight must be positive'),
   rate: z.number().min(0, 'Rate must be positive'),
   makingCharges: z.number().min(0),
-  makingType: z.enum(['fixed', 'percentage']),
+  makingType: z.enum(['fixed', 'per_gram', 'percentage']),
   otherCharges: z.array(z.object({
     id: z.string(),
     name: z.string(),
@@ -84,6 +84,8 @@ const billingSchema = z.object({
   customerGstin: z.string().optional(),
   items: z.array(billItemSchema).min(1, 'At least one item is required'),
   payments: z.array(paymentSchema),
+  hallmarkCharges: z.number().min(0, 'Hallmark charges must be 0 or more'),
+  cadCharges: z.number().min(0, 'CAD charges must be 0 or more'),
   billDiscount: z.number().min(0),
   billDiscountType: z.enum(['fixed', 'percentage']),
   notes: z.string().optional(),
@@ -108,6 +110,8 @@ interface SavedBillRecord {
   customerMobile: string;
   items?: BillItemFormData[];
   subtotal: number;
+  hallmarkCharges?: number;
+  cadCharges?: number;
   totalDiscount: number;
   taxableValue: number;
   cgst: number;
@@ -117,6 +121,7 @@ interface SavedBillRecord {
   totalAmount: number;
   paidAmount: number;
   balanceDue: number;
+  previousUdhari?: number;
   status: string;
   notes?: string;
   driveFileId?: string;
@@ -124,7 +129,51 @@ interface SavedBillRecord {
   createdAt: Date;
 }
 
-const PURITIES = ['24K', '22K', '20K', '18K', '999', '950', '925', '916', '833', '750'];
+interface BillingUdhariSubEntry {
+  id: string;
+  billId: string;
+  billNumber: string;
+  billType: 'gst_invoice' | 'rough_estimate';
+  date: Date;
+  billTotal: number;
+  paidAtBilling: number;
+  principalAmount: number;
+  interestRate: number;
+  interestAmount: number;
+  amount: number;
+  repaymentType: 'fixed_date' | 'monthly_emi';
+  durationMonths?: number;
+  emiAmount?: number;
+  dueDate: Date;
+  itemsSummary: string;
+  notes?: string;
+}
+
+interface BillingLedgerRecord {
+  id: string;
+  customerId: string;
+  type: 'credit' | 'debit' | 'adjustment';
+  billNumber?: string;
+  udhariId?: string;
+  referenceId?: string;
+  description?: string;
+  itemsSummary?: string;
+  principalAmount?: number;
+  interestRate?: number;
+  interestAmount?: number;
+  repaymentType?: 'months' | 'fixed_date' | 'monthly_emi';
+  durationMonths?: number;
+  emiAmount?: number;
+  amount: number;
+  balance?: number;
+  date: Date;
+  dueDate?: Date;
+  notes?: string;
+  status?: string;
+  udhariBreakdown?: BillingUdhariSubEntry[];
+}
+
+const PURITIES = ['24K', '22K', '20K', '18K', '999', '950', '925', '916', '833', '750', '700', 'NA'];
 const CATEGORIES = ['Ring', 'Chain', 'Necklace', 'Earrings', 'Bracelet', 'Bangle', 'Pendant', 'Anklet', 'Coin', 'Other'];
 const METALS = ['Gold', 'Silver', 'Platinum', 'Diamond', 'Other'];
 const PAYMENT_METHODS = [
@@ -145,6 +194,7 @@ export default function BillingPage() {
   const [goldRates, setGoldRates] = useState<GoldRate[]>([]);
   const [sequences, setSequences] = useState<NumberSequence[]>([]);
   const [billsList, setBillsList] = useState<SavedBillRecord[]>([]);
+  const [ledgerEntries, setLedgerEntries] = useState<BillingLedgerRecord[]>([]);
 
   const [activeBillingTab, setActiveBillingTab] = useState<'create' | 'bills'>('create');
   const [billsSearchQuery, setBillsSearchQuery] = useState('');
@@ -220,12 +270,13 @@ export default function BillingPage() {
     async function loadBillingData() {
       setLoading(true);
       try {
-        const [custData, prodData, ratesData, seqData, savedBillsData] = await Promise.all([
+        const [custData, prodData, ratesData, seqData, savedBillsData, ledgerData] = await Promise.all([
           fetchCollection<Customer>('customers'),
           fetchCollection<Product>('products'),
           fetchCollection<GoldRate>('goldRates'),
           fetchCollection<NumberSequence>('numberSequences'),
           fetchCollection<SavedBillRecord>('bills'),
+          fetchCollection<BillingLedgerRecord>('customerLedger'),
         ]);
         if (!active) return;
         savedBillsData.sort(
@@ -236,6 +287,7 @@ export default function BillingPage() {
         setGoldRates(ratesData);
         setSequences(seqData);
         setBillsList(savedBillsData);
+        setLedgerEntries(ledgerData);
       } catch {
         toast.error('Failed to load billing data');
       } finally {
@@ -266,6 +318,7 @@ export default function BillingPage() {
       customerPan: '',
       customerGstin: '',
       items: [{
+        productCode: '',
         category: '',
         metal: '',
         purity: '',
@@ -280,6 +333,8 @@ export default function BillingPage() {
         discountType: 'fixed',
       }],
       payments: [],
+      hallmarkCharges: 0,
+      cadCharges: 0,
       billDiscount: 0,
       billDiscountType: 'fixed',
       notes: '',
@@ -383,6 +438,8 @@ export default function BillingPage() {
 
   const items = watch('items');
   const payments = watch('payments');
+  const hallmarkChargesVal = watch('hallmarkCharges');
+  const cadChargesVal = watch('cadCharges');
   const billDiscount = watch('billDiscount');
   const billDiscountType = watch('billDiscountType');
 
@@ -401,11 +458,14 @@ export default function BillingPage() {
 
   // Calculate item totals
   const calculateItemTotals = (item: BillItemFormData) => {
-    const netWeight = item.grossWeight - item.stoneWeight;
-    const metalValue = netWeight * item.rate;
-    let makingAmount = item.makingCharges;
+    const netWeight = Math.max(0, (Number(item.grossWeight) || 0) - (Number(item.stoneWeight) || 0));
+    const metalValue = netWeight * (Number(item.rate) || 0);
+    const rawMaking = Number(item.makingCharges) || 0;
+    let makingAmount = rawMaking;
     if (item.makingType === 'percentage') {
-      makingAmount = (metalValue * item.makingCharges) / 100;
+      makingAmount = (metalValue * rawMaking) / 100;
+    } else if (item.makingType === 'per_gram') {
+      makingAmount = netWeight * rawMaking;
     }
     const otherChargesTotal = item.otherCharges.reduce((sum, c) => sum + c.amount, 0);
     const subtotal = metalValue + makingAmount + otherChargesTotal;
@@ -477,7 +537,13 @@ export default function BillingPage() {
       totalOtherCharges += t.otherChargesTotal;
     });
 
-    // Bill level discount
+    // Bill level charges & discount
+    const hallmarkCharges = Number.isFinite(Number(hallmarkChargesVal))
+      ? Math.max(0, Number(hallmarkChargesVal))
+      : 0;
+    const cadCharges = Number.isFinite(Number(cadChargesVal))
+      ? Math.max(0, Number(cadChargesVal))
+      : 0;
     const rawBillDiscount = Number.isFinite(billDiscount) ? Math.max(0, billDiscount) : 0;
     let billDiscountAmount = rawBillDiscount;
     if (billDiscountType === 'percentage') {
@@ -485,7 +551,7 @@ export default function BillingPage() {
       billDiscountAmount = (taxableValue * cappedPct) / 100;
     }
 
-    taxableValue = Math.max(0, taxableValue - billDiscountAmount);
+    taxableValue = Math.max(0, taxableValue - billDiscountAmount) + hallmarkCharges + cadCharges;
     const totalDiscount = itemDiscountTotal + billDiscountAmount;
 
     // Recalculate tax on discounted taxable value
@@ -507,6 +573,8 @@ export default function BillingPage() {
 
     return {
       subtotal,
+      hallmarkCharges,
+      cadCharges,
       itemDiscountTotal,
       billDiscountAmount,
       totalDiscount,
@@ -594,12 +662,87 @@ export default function BillingPage() {
     if (ok) removePayment(index);
   };
   const activeBranch = branches.find((b) => b.id === (branchId || branches[0]?.id));
+  const customerIdVal = watch('customerId') || '';
   const customerNameVal = watch('customerName') || '';
   const customerMobileVal = watch('customerMobile') || '';
   const customerPanVal = watch('customerPan') || '';
   const customerGstinVal = watch('customerGstin') || '';
   const customerAddressVal = watch('customerAddress') || '';
   const billNotesVal = watch('notes') || '';
+
+  const puraniUdhari = useMemo(() => {
+    const cleanMobile = customerMobileVal.trim();
+    const matchedCust =
+      selectedCustomer ||
+      (customerIdVal ? customers.find((c) => c.id === customerIdVal) : undefined) ||
+      (cleanMobile ? customers.find((c) => c.mobile.trim() === cleanMobile) : undefined);
+
+    if (!matchedCust) {
+      return { customerId: '', total: 0, openItems: [] as Array<{ id: string; billNumber: string; remaining: number; date: Date }> };
+    }
+
+    const custEntries = ledgerEntries.filter((l) => l.customerId === matchedCust.id);
+    const credits = custEntries
+      .filter((e) => e.type === 'credit')
+      .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+    const debits = custEntries
+      .filter((e) => e.type === 'debit')
+      .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+
+    const remByCredit = new Map<string, number>();
+    for (const c of credits) {
+      remByCredit.set(c.id, Math.max(0, Number(c.amount) || 0));
+    }
+
+    const unallocated: number[] = [];
+    for (const d of debits) {
+      let left = Math.max(0, Number(d.amount) || 0);
+      if (left <= 0) continue;
+      const target = credits.find(
+        (c) =>
+          (d.udhariId && c.id === d.udhariId) ||
+          (!d.udhariId && d.billNumber && c.billNumber === d.billNumber)
+      );
+      if (target) {
+        const curRem = remByCredit.get(target.id) || 0;
+        const apply = Math.min(left, curRem);
+        remByCredit.set(target.id, Math.max(0, curRem - apply));
+        left -= apply;
+      }
+      if (left > 0) unallocated.push(left);
+    }
+
+    for (const amt of unallocated) {
+      let left = amt;
+      for (const c of credits) {
+        if (left <= 0) break;
+        const curRem = remByCredit.get(c.id) || 0;
+        if (curRem <= 0) continue;
+        const apply = Math.min(left, curRem);
+        remByCredit.set(c.id, Math.max(0, curRem - apply));
+        left -= apply;
+      }
+    }
+
+    const openItems = credits
+      .map((c) => ({
+        id: c.id,
+        billNumber: c.billNumber || c.description || 'Udhari',
+        remaining: Math.round(remByCredit.get(c.id) || 0),
+        date: c.date,
+      }))
+      .filter((item) => item.remaining > 0);
+
+    const total = Math.max(
+      0,
+      Math.round(
+        credits.reduce((s, c) => s + (Number(c.amount) || 0), 0) -
+          debits.reduce((s, d) => s + (Number(d.amount) || 0), 0)
+      )
+    );
+
+    return { customerId: matchedCust.id, total, openItems };
+  }, [selectedCustomer, customerIdVal, customerMobileVal, customers, ledgerEntries]);
 
   const selectCustomerRecord = (customer: Customer) => {
     setSelectedCustomer(customer);
@@ -787,6 +930,7 @@ export default function BillingPage() {
         .filter(p => p.method !== 'credit')
         .reduce((s, p) => s + Number(p.amount), 0);
       const balanceDue = Math.max(0, Math.round(billTotals.totalAmount - paidAmount));
+      const prevUdhariSnapshot = data.billType === 'rough_estimate' ? puraniUdhari.total : 0;
 
       const uploadResult = await uploadBillPdfToArchive(
         buildCurrentBillPdfPayload(billNumber, true),
@@ -803,6 +947,8 @@ export default function BillingPage() {
         customerMobile: data.customerMobile,
         items: data.items,
         subtotal: Math.round(billTotals.subtotal),
+        hallmarkCharges: Number(billTotals.hallmarkCharges.toFixed(2)),
+        cadCharges: Number(billTotals.cadCharges.toFixed(2)),
         totalDiscount: Math.round(billTotals.totalDiscount),
         taxableValue: Math.round(billTotals.taxableValue),
         cgst: Number(billTotals.cgst.toFixed(2)),
@@ -813,6 +959,7 @@ export default function BillingPage() {
         amountInWords: numberToWords(Math.round(billTotals.totalAmount)),
         paidAmount: Math.round(paidAmount),
         balanceDue,
+        ...(prevUdhariSnapshot > 0 ? { previousUdhari: prevUdhariSnapshot } : {}),
         status: 'finalized',
         notes: data.notes || '',
         driveFileId: uploadResult.fileId || '',
@@ -892,33 +1039,170 @@ export default function BillingPage() {
           })
           .join(', ');
 
-        await addDocument('customerLedger', {
-          customerId,
-          customerName: data.customerName,
-          customerMobile: data.customerMobile,
-          branchId: activeBranchId,
-          type: 'credit',
-          description: `${data.billType === 'gst_invoice' ? 'GST Bill' : 'Estimate'} #${billNumber}`,
-          itemsSummary,
+        const newSubEntry: BillingUdhariSubEntry = {
+          id: billId,
+          billId,
+          billNumber,
+          billType: data.billType,
+          date: now,
+          billTotal: Math.round(billTotals.totalAmount),
+          paidAtBilling: Math.round(paidAmount),
           principalAmount: balanceDue,
           interestRate: schedule.ratePct,
           interestAmount: schedule.interestAmount,
-          repaymentType: udhariRepaymentType,
-          durationMonths: udhariRepaymentType === 'fixed_date' ? undefined : schedule.monthsCount,
-          emiAmount: schedule.emiAmount || undefined,
           amount: schedule.totalPayable,
-          balance: schedule.totalPayable,
-          referenceId: billId,
-          referenceType: 'bill',
-          billNumber,
-          date: now,
+          repaymentType: udhariRepaymentType,
+          ...(udhariRepaymentType === 'fixed_date' ? {} : { durationMonths: schedule.monthsCount }),
+          ...(schedule.emiAmount ? { emiAmount: schedule.emiAmount } : {}),
           dueDate,
-          finalDueDate: schedule.finalDueDate || dueDate,
+          itemsSummary,
           notes: biyajNote,
-          status: 'upcoming',
-          createdAt: now,
-          createdBy: user?.uid || '',
-        });
+        };
+
+        // For Rough Estimates: if customer already has an open Udhari, add this amount into it instead of creating a new entry
+        const existingOpenRef =
+          data.billType === 'rough_estimate' && puraniUdhari.openItems.length > 0
+            ? puraniUdhari.openItems[0]
+            : undefined;
+        const existingOpenCredit = existingOpenRef
+          ? ledgerEntries.find((l) => l.id === existingOpenRef.id)
+          : undefined;
+
+        if (existingOpenCredit) {
+          const existingOrigBill = billsList.find(
+            (b) =>
+              b.id === existingOpenCredit.referenceId ||
+              (existingOpenCredit.billNumber && b.billNumber === existingOpenCredit.billNumber)
+          );
+          const seedBreakdown: BillingUdhariSubEntry[] =
+            existingOpenCredit.udhariBreakdown && existingOpenCredit.udhariBreakdown.length > 0
+              ? existingOpenCredit.udhariBreakdown
+              : [
+                  {
+                    id: existingOpenCredit.referenceId || existingOpenCredit.id,
+                    billId: existingOpenCredit.referenceId || '',
+                    billNumber: existingOpenCredit.billNumber || existingOpenCredit.description || 'Udhari',
+                    billType: existingOrigBill?.type || 'gst_invoice',
+                    date: existingOpenCredit.date || now,
+                    billTotal: Number(existingOrigBill?.totalAmount ?? existingOpenCredit.principalAmount ?? existingOpenCredit.amount) || 0,
+                    paidAtBilling: Number(existingOrigBill?.paidAmount) || 0,
+                    principalAmount: Number(existingOpenCredit.principalAmount ?? existingOpenCredit.amount) || 0,
+                    interestRate: Number(existingOpenCredit.interestRate) || 0,
+                    interestAmount: Number(existingOpenCredit.interestAmount) || 0,
+                    amount: Number(existingOpenCredit.amount) || 0,
+                    repaymentType:
+                      existingOpenCredit.repaymentType === 'monthly_emi' ? 'monthly_emi' : 'fixed_date',
+                    ...(existingOpenCredit.durationMonths ? { durationMonths: existingOpenCredit.durationMonths } : {}),
+                    ...(existingOpenCredit.emiAmount ? { emiAmount: existingOpenCredit.emiAmount } : {}),
+                    dueDate: existingOpenCredit.dueDate || existingOpenCredit.date || now,
+                    itemsSummary: existingOpenCredit.itemsSummary || '',
+                    notes: existingOpenCredit.notes || '',
+                  },
+                ];
+
+          const mergedBreakdown = [...seedBreakdown, newSubEntry];
+          const mergedAmount = (Number(existingOpenCredit.amount) || 0) + schedule.totalPayable;
+          const mergedPrincipal =
+            (Number(existingOpenCredit.principalAmount ?? existingOpenCredit.amount) || 0) + balanceDue;
+          const mergedInterest =
+            (Number(existingOpenCredit.interestAmount) || 0) + schedule.interestAmount;
+          const mergedBalance =
+            (Number(existingOpenCredit.balance ?? existingOpenCredit.amount) || 0) + schedule.totalPayable;
+          const mergedItemsSummary = [existingOpenCredit.itemsSummary, itemsSummary]
+            .filter(Boolean)
+            .join(' | ');
+          const billListLabel = mergedBreakdown.map((b) => b.billNumber).filter(Boolean).join(', ');
+          const mergedDescription = `Combined Udhari (${mergedBreakdown.length} bills: ${billListLabel})`;
+          const mergedNotes = [existingOpenCredit.notes, `+${billNumber}: ${biyajNote}`]
+            .filter(Boolean)
+            .join(' | ');
+
+          await updateDocument('customerLedger', existingOpenCredit.id, {
+            description: mergedDescription,
+            itemsSummary: mergedItemsSummary,
+            principalAmount: mergedPrincipal,
+            interestAmount: mergedInterest,
+            amount: mergedAmount,
+            balance: mergedBalance,
+            dueDate,
+            notes: mergedNotes,
+            udhariBreakdown: mergedBreakdown,
+            updatedAt: now,
+          });
+
+          setLedgerEntries((prev) =>
+            prev.map((l) =>
+              l.id === existingOpenCredit.id
+                ? {
+                    ...l,
+                    description: mergedDescription,
+                    itemsSummary: mergedItemsSummary,
+                    principalAmount: mergedPrincipal,
+                    interestAmount: mergedInterest,
+                    amount: mergedAmount,
+                    balance: mergedBalance,
+                    dueDate,
+                    notes: mergedNotes,
+                    udhariBreakdown: mergedBreakdown,
+                  }
+                : l
+            )
+          );
+        } else {
+          const newLedgerId = await addDocument('customerLedger', {
+            customerId,
+            customerName: data.customerName,
+            customerMobile: data.customerMobile,
+            branchId: activeBranchId,
+            type: 'credit',
+            description: `${data.billType === 'gst_invoice' ? 'GST Bill' : 'Estimate'} #${billNumber}`,
+            itemsSummary,
+            principalAmount: balanceDue,
+            interestRate: schedule.ratePct,
+            interestAmount: schedule.interestAmount,
+            repaymentType: udhariRepaymentType,
+            durationMonths: udhariRepaymentType === 'fixed_date' ? undefined : schedule.monthsCount,
+            emiAmount: schedule.emiAmount || undefined,
+            amount: schedule.totalPayable,
+            balance: schedule.totalPayable,
+            referenceId: billId,
+            referenceType: 'bill',
+            billNumber,
+            date: now,
+            dueDate,
+            finalDueDate: schedule.finalDueDate || dueDate,
+            notes: biyajNote,
+            udhariBreakdown: [newSubEntry],
+            status: 'upcoming',
+            createdAt: now,
+            createdBy: user?.uid || '',
+          });
+          setLedgerEntries((prev) => [
+            {
+              id: newLedgerId,
+              customerId,
+              type: 'credit',
+              billNumber,
+              referenceId: billId,
+              description: `${data.billType === 'gst_invoice' ? 'GST Bill' : 'Estimate'} #${billNumber}`,
+              itemsSummary,
+              principalAmount: balanceDue,
+              interestRate: schedule.ratePct,
+              interestAmount: schedule.interestAmount,
+              repaymentType: udhariRepaymentType,
+              durationMonths: udhariRepaymentType === 'fixed_date' ? undefined : schedule.monthsCount,
+              emiAmount: schedule.emiAmount || undefined,
+              amount: schedule.totalPayable,
+              balance: schedule.totalPayable,
+              date: now,
+              dueDate,
+              notes: biyajNote,
+              udhariBreakdown: [newSubEntry],
+              status: 'upcoming',
+            },
+            ...prev,
+          ]);
+        }
       }
 
       setSavedBillNumber(billNumber);
@@ -934,6 +1218,8 @@ export default function BillingPage() {
         customerMobile: data.customerMobile,
         items: data.items,
         subtotal: Math.round(billTotals.subtotal),
+        hallmarkCharges: Number(billTotals.hallmarkCharges.toFixed(2)),
+        cadCharges: Number(billTotals.cadCharges.toFixed(2)),
         totalDiscount: Math.round(billTotals.totalDiscount),
         taxableValue: Math.round(billTotals.taxableValue),
         cgst: Number(billTotals.cgst.toFixed(2)),
@@ -943,6 +1229,7 @@ export default function BillingPage() {
         totalAmount: Math.round(billTotals.totalAmount),
         paidAmount: Math.round(paidAmount),
         balanceDue,
+        ...(prevUdhariSnapshot > 0 ? { previousUdhari: prevUdhariSnapshot } : {}),
         status: 'finalized',
         notes: data.notes || '',
         driveFileId: uploadResult.fileId || '',
@@ -1108,6 +1395,8 @@ export default function BillingPage() {
       payments:
         saved.paidAmount > 0 ? [{ method: 'PAID', amount: saved.paidAmount }] : [],
       subtotal: saved.subtotal,
+      hallmarkCharges: Number(saved.hallmarkCharges) || 0,
+      cadCharges: Number(saved.cadCharges) || 0,
       totalDiscount: saved.totalDiscount,
       taxableValue: saved.taxableValue,
       cgst: saved.cgst,
@@ -1117,6 +1406,7 @@ export default function BillingPage() {
       totalAmount: saved.totalAmount,
       paidAmount: saved.paidAmount,
       balanceDue: saved.balanceDue,
+      previousUdhari: saved.previousUdhari,
       notes: saved.notes,
     };
   };
@@ -1412,6 +1702,8 @@ export default function BillingPage() {
       items: pdfItems,
       payments: pdfPayments,
       subtotal: totals.subtotal,
+      hallmarkCharges: totals.hallmarkCharges,
+      cadCharges: totals.cadCharges,
       totalDiscount: totals.totalDiscount,
       taxableValue: totals.taxableValue,
       cgst: totals.cgst,
@@ -1421,6 +1713,7 @@ export default function BillingPage() {
       totalAmount: totals.totalAmount,
       paidAmount: totals.paidAmount,
       balanceDue: totals.balanceDue,
+      previousUdhari: !isGstBill && puraniUdhari.total > 0 ? puraniUdhari.total : undefined,
       udhariSummary: udhariSummaryText,
       notes: billNotesVal,
     };
@@ -1435,6 +1728,7 @@ export default function BillingPage() {
       customerPan: '',
       customerGstin: '',
       items: [{
+        productCode: '',
         category: '',
         metal: '',
         purity: '',
@@ -1449,6 +1743,8 @@ export default function BillingPage() {
         discountType: 'fixed',
       }],
       payments: [],
+      hallmarkCharges: 0,
+      cadCharges: 0,
       billDiscount: 0,
       billDiscountType: 'fixed',
       notes: '',
@@ -1596,6 +1892,8 @@ export default function BillingPage() {
                         'Customer Name': b.customerName,
                         Mobile: b.customerMobile,
                         Items: (b.items || []).length,
+                        'Hallmark Charges': Number(b.hallmarkCharges) || 0,
+                        'CAD Charges': Number(b.cadCharges) || 0,
                         'Total Amount': b.totalAmount,
                         'Amount Received': b.paidAmount,
                         'Remaining Amount': b.balanceDue,
@@ -1838,6 +2136,34 @@ export default function BillingPage() {
                 </div>
               )}
             </div>
+            {!isGstBill && puraniUdhari.total > 0 && (
+              <div className="mt-4 p-3.5 rounded-lg bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <p className="text-sm font-semibold text-amber-900 flex items-center gap-1.5">
+                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                    Purani Udhari Exists: {formatCurrency(puraniUdhari.total)}
+                  </p>
+                  {puraniUdhari.openItems.length > 0 && (
+                    <p className="text-xs text-amber-800">
+                      Pending:{' '}
+                      {puraniUdhari.openItems
+                        .slice(0, 3)
+                        .map((item) => `${item.billNumber} (${formatCurrency(item.remaining)})`)
+                        .join(', ')}
+                      {puraniUdhari.openItems.length > 3
+                        ? ` +${puraniUdhari.openItems.length - 3} more`
+                        : ''}
+                    </p>
+                  )}
+                </div>
+                <div className="text-left sm:text-right shrink-0">
+                  <p className="text-xs text-amber-800">Total Payable (With Purani Udhari)</p>
+                  <p className="text-base font-bold text-[var(--color-error)] tabular-nums">
+                    {formatCurrency(Math.max(0, Math.round(totals.balanceDue)) + puraniUdhari.total)}
+                  </p>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -1848,6 +2174,7 @@ export default function BillingPage() {
             <button
               type="button"
               onClick={() => appendItem({
+                productCode: '',
                 category: '',
                 metal: '',
                 purity: '',
@@ -2039,10 +2366,16 @@ export default function BillingPage() {
                           />
                           <select
                             value={watch(`items.${index}.makingType`) || 'fixed'}
-                            onChange={(e) => setValue(`items.${index}.makingType`, e.target.value as 'fixed' | 'percentage')}
+                            onChange={(e) =>
+                              setValue(
+                                `items.${index}.makingType`,
+                                e.target.value as 'fixed' | 'per_gram' | 'percentage'
+                              )
+                            }
                             className="input text-sm w-24 flex-shrink-0"
                           >
                             <option value="fixed">Fixed</option>
+                            <option value="per_gram">₹/g</option>
                             <option value="percentage">%</option>
                           </select>
                         </div>
@@ -2124,9 +2457,13 @@ export default function BillingPage() {
                             <div className="flex items-center gap-1.5">
                               <input
                                 {...field}
+                                value={field.value ?? ''}
                                 className="input text-sm flex-1 min-w-[100px] !px-2.5 !py-1.5"
                                 placeholder="GRC-001"
-                                onBlur={(e) => handleProductSearch(index, e.target.value)}
+                                onBlur={(e) => {
+                                  field.onBlur();
+                                  handleProductSearch(index, e.target.value);
+                                }}
                               />
                               <button
                                 type="button"
@@ -2298,8 +2635,9 @@ export default function BillingPage() {
                             name={`items.${index}.makingType`}
                             control={control}
                             render={({ field }) => (
-                              <select {...field} className="input text-sm w-[78px] shrink-0 !px-2 !py-1.5">
+                              <select {...field} className="input text-sm w-[82px] shrink-0 !px-2 !py-1.5">
                                 <option value="fixed">Fixed</option>
+                                <option value="per_gram">₹/g</option>
                                 <option value="percentage">%</option>
                               </select>
                             )}
@@ -2489,6 +2827,8 @@ export default function BillingPage() {
                               <div className="text-[var(--color-charcoal-light)]">
                                 {item.makingType === 'percentage'
                                   ? `${item.makingCharges || 0}%`
+                                  : item.makingType === 'per_gram'
+                                  ? `${formatCurrency(item.makingCharges || 0)}/g`
                                   : 'Fixed'}
                               </div>
                             </td>
@@ -2522,51 +2862,98 @@ export default function BillingPage() {
 
             <div className="card">
               <div className="card-header">
-                <h2 className="text-lg font-semibold text-[var(--color-charcoal)]">Bill Level Discount</h2>
+                <h2 className="text-lg font-semibold text-[var(--color-charcoal)]">Bill Level Charges &amp; Discount</h2>
               </div>
               <div className="card-body">
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="number"
-                    step="0.01"
-                    min={0}
-                    max={billDiscountType === 'percentage' ? MAX_DISCOUNT_PERCENT : undefined}
-                    value={Number.isFinite(billDiscount) ? billDiscount : 0}
-                    onChange={(e) =>
-                      setValue(
-                        'billDiscount',
-                        clampDiscountValue(parseFloat(e.target.value) || 0, billDiscountType),
-                        { shouldValidate: true }
-                      )
-                    }
-                    className={cn('input w-32 text-right tabular-nums', errors.billDiscount && 'input-error')}
-                    placeholder="0.00"
-                  />
-                  <select
-                    value={billDiscountType}
-                    onChange={(e) => {
-                      const nextType = e.target.value as 'fixed' | 'percentage';
-                      setValue('billDiscountType', nextType, { shouldValidate: true });
-                      setValue(
-                        'billDiscount',
-                        clampDiscountValue(Number(billDiscount) || 0, nextType),
-                        { shouldValidate: true }
-                      );
-                    }}
-                    className="input w-32"
-                  >
-                    <option value="fixed">Fixed</option>
-                    <option value="percentage">%</option>
-                  </select>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
+                  <div>
+                    <label className="label">Hallmark Charges (₹)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      value={Number.isFinite(Number(hallmarkChargesVal)) ? hallmarkChargesVal : 0}
+                      onChange={(e) =>
+                        setValue(
+                          'hallmarkCharges',
+                          Math.max(0, parseFloat(e.target.value) || 0),
+                          { shouldValidate: true }
+                        )
+                      }
+                      className={cn('input text-right tabular-nums', errors.hallmarkCharges && 'input-error')}
+                      placeholder="0.00"
+                    />
+                    {errors.hallmarkCharges && (
+                      <p className="text-sm text-[var(--color-error)] mt-1">{errors.hallmarkCharges.message}</p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="label">CAD Charges (₹)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      value={Number.isFinite(Number(cadChargesVal)) ? cadChargesVal : 0}
+                      onChange={(e) =>
+                        setValue(
+                          'cadCharges',
+                          Math.max(0, parseFloat(e.target.value) || 0),
+                          { shouldValidate: true }
+                        )
+                      }
+                      className={cn('input text-right tabular-nums', errors.cadCharges && 'input-error')}
+                      placeholder="0.00"
+                    />
+                    {errors.cadCharges && (
+                      <p className="text-sm text-[var(--color-error)] mt-1">{errors.cadCharges.message}</p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="label">Bill Discount</label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        step="0.01"
+                        min={0}
+                        max={billDiscountType === 'percentage' ? MAX_DISCOUNT_PERCENT : undefined}
+                        value={Number.isFinite(billDiscount) ? billDiscount : 0}
+                        onChange={(e) =>
+                          setValue(
+                            'billDiscount',
+                            clampDiscountValue(parseFloat(e.target.value) || 0, billDiscountType),
+                            { shouldValidate: true }
+                          )
+                        }
+                        className={cn('input flex-1 min-w-0 text-right tabular-nums', errors.billDiscount && 'input-error')}
+                        placeholder="0.00"
+                      />
+                      <select
+                        value={billDiscountType}
+                        onChange={(e) => {
+                          const nextType = e.target.value as 'fixed' | 'percentage';
+                          setValue('billDiscountType', nextType, { shouldValidate: true });
+                          setValue(
+                            'billDiscount',
+                            clampDiscountValue(Number(billDiscount) || 0, nextType),
+                            { shouldValidate: true }
+                          );
+                        }}
+                        className="input w-24 shrink-0"
+                      >
+                        <option value="fixed">Fixed</option>
+                        <option value="percentage">%</option>
+                      </select>
+                    </div>
+                    {billDiscountType === 'percentage' && (
+                      <p className="text-xs text-[var(--color-charcoal-light)] mt-1.5">
+                        Maximum {MAX_DISCOUNT_PERCENT}% allowed for percentage discounts.
+                      </p>
+                    )}
+                    {errors.billDiscount && (
+                      <p className="text-sm text-[var(--color-error)] mt-1">{errors.billDiscount.message}</p>
+                    )}
+                  </div>
                 </div>
-                {billDiscountType === 'percentage' && (
-                  <p className="text-xs text-[var(--color-charcoal-light)] mt-2">
-                    Maximum {MAX_DISCOUNT_PERCENT}% allowed for percentage discounts.
-                  </p>
-                )}
-                {errors.billDiscount && (
-                  <p className="text-sm text-[var(--color-error)] mt-1">{errors.billDiscount.message}</p>
-                )}
               </div>
             </div>
           </div>
@@ -2648,6 +3035,18 @@ export default function BillingPage() {
                   <span className="text-[var(--color-charcoal-light)]">Subtotal</span>
                   <span className="font-medium tabular-nums">{formatCurrency(totals.subtotal)}</span>
                 </div>
+                {totals.hallmarkCharges > 0 && (
+                  <div className="flex justify-between text-sm">
+                    <span className="text-[var(--color-charcoal-light)]">Hallmark Charges</span>
+                    <span className="font-medium tabular-nums">+{formatCurrency(totals.hallmarkCharges)}</span>
+                  </div>
+                )}
+                {totals.cadCharges > 0 && (
+                  <div className="flex justify-between text-sm">
+                    <span className="text-[var(--color-charcoal-light)]">CAD Charges</span>
+                    <span className="font-medium tabular-nums">+{formatCurrency(totals.cadCharges)}</span>
+                  </div>
+                )}
                 {totals.itemDiscountTotal > 0 && (
                   <div className="flex justify-between text-xs text-[var(--color-error)]">
                     <span>Item Discounts</span>
@@ -2721,6 +3120,22 @@ export default function BillingPage() {
                       {formatCurrency(Math.max(0, totals.balanceDue))}
                     </span>
                   </div>
+                  {!isGstBill && puraniUdhari.total > 0 && (
+                    <>
+                      <div className="flex justify-between text-amber-800 pt-1">
+                        <span>Purani Udhari (Prev.)</span>
+                        <span className="font-semibold tabular-nums">
+                          +{formatCurrency(puraniUdhari.total)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between font-bold text-[var(--color-error)] border-t border-amber-200 pt-1.5">
+                        <span>Kul Baaki (Total Due)</span>
+                        <span className="tabular-nums">
+                          {formatCurrency(Math.max(0, Math.round(totals.balanceDue)) + puraniUdhari.total)}
+                        </span>
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
             </div>
@@ -2781,7 +3196,7 @@ export default function BillingPage() {
                         name={`payments.${index}.reference`}
                         control={control}
                         render={({ field }) => (
-                          <input {...field} className="input w-full" placeholder="UTR/Ref #" />
+                          <input {...field} value={field.value ?? ''} className="input w-full" placeholder="UTR/Ref #" />
                         )}
                       />
                     </div>
@@ -2790,7 +3205,7 @@ export default function BillingPage() {
                         name={`payments.${index}.notes`}
                         control={control}
                         render={({ field }) => (
-                          <input {...field} className="input w-full" placeholder="Notes" />
+                          <input {...field} value={field.value ?? ''} className="input w-full" placeholder="Notes" />
                         )}
                       />
                     </div>
@@ -2825,12 +3240,28 @@ export default function BillingPage() {
                   {formatCurrency(Math.max(0, totals.balanceDue))}
                 </span>
               </div>
+              {!isGstBill && puraniUdhari.total > 0 && (
+                <div className="pt-2 border-t border-amber-200 space-y-1 text-sm">
+                  <div className="flex justify-between text-amber-900">
+                    <span>Purani Udhari (Previous Balance)</span>
+                    <span className="font-semibold tabular-nums">+{formatCurrency(puraniUdhari.total)}</span>
+                  </div>
+                  <div className="flex justify-between font-bold text-[var(--color-error)]">
+                    <span>Kul Baaki (This Estimate + Purani Udhari)</span>
+                    <span className="tabular-nums">
+                      {formatCurrency(Math.max(0, Math.round(totals.balanceDue)) + puraniUdhari.total)}
+                    </span>
+                  </div>
+                </div>
+              )}
               {totals.balanceDue > 0 && (
                 <div className="mt-3 pt-3 border-t border-[var(--color-border)] space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-xs font-medium text-[var(--color-warning)] flex items-center gap-1.5">
                       <AlertCircle className="w-4 h-4 shrink-0" />
-                      Remaining balance ({formatCurrency(Math.round(totals.balanceDue))}) will be added to Udhari / Khata
+                      {!isGstBill && puraniUdhari.total > 0
+                        ? `Remaining balance (${formatCurrency(Math.round(totals.balanceDue))}) will be added into existing Udhari (${formatCurrency(puraniUdhari.total)}) — combined total ${formatCurrency(Math.round(totals.balanceDue) + puraniUdhari.total)}`
+                        : `Remaining balance (${formatCurrency(Math.round(totals.balanceDue))}) will be added to Udhari / Khata`}
                     </p>
                   </div>
 
@@ -3086,6 +3517,39 @@ export default function BillingPage() {
                   </p>
                 </div>
               </div>
+              {((Number(viewingBill.hallmarkCharges) || 0) > 0 || (Number(viewingBill.cadCharges) || 0) > 0) && (
+                <div className="flex flex-wrap items-center gap-4 px-4 py-2.5 rounded-lg bg-[var(--color-cream)] border border-[var(--color-border)] text-xs">
+                  {(Number(viewingBill.hallmarkCharges) || 0) > 0 && (
+                    <span>
+                      Hallmark Charges:{' '}
+                      <strong className="tabular-nums text-[var(--color-charcoal)]">
+                        +{formatCurrency(Number(viewingBill.hallmarkCharges) || 0)}
+                      </strong>
+                    </span>
+                  )}
+                  {(Number(viewingBill.cadCharges) || 0) > 0 && (
+                    <span>
+                      CAD Charges:{' '}
+                      <strong className="tabular-nums text-[var(--color-charcoal)]">
+                        +{formatCurrency(Number(viewingBill.cadCharges) || 0)}
+                      </strong>
+                    </span>
+                  )}
+                </div>
+              )}
+              {viewingBill.type === 'rough_estimate' &&
+                viewingBill.previousUdhari &&
+                viewingBill.previousUdhari > 0 && (
+                  <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-medium text-amber-900">
+                      Purani Udhari: <strong>+{formatCurrency(viewingBill.previousUdhari)}</strong>
+                    </span>
+                    <span className="font-bold text-[var(--color-error)]">
+                      Kul Baaki (With Purani Udhari):{' '}
+                      {formatCurrency(Math.max(0, viewingBill.balanceDue) + viewingBill.previousUdhari)}
+                    </span>
+                  </div>
+                )}
               {viewingBill.notes && (
                 <p className="text-xs text-[var(--color-charcoal-light)]">Notes: {viewingBill.notes}</p>
               )}

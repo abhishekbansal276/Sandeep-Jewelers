@@ -30,7 +30,7 @@ import { Pagination, usePagination } from '@/components/ui/Pagination';
 
 const PURITIES = [
   { metal: 'gold', purities: ['24K', '22K', '20K', '18K'] },
-  { metal: 'silver', purities: ['999', '925', '800'] },
+  { metal: 'silver', purities: ['999', '925', '800', '700'] },
 ];
 
 const PROVIDERS = [

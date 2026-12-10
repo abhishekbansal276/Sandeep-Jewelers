@@ -126,7 +126,7 @@ export default function DashboardPage() {
     return () => {
       active = false;
     };
-  }, [dataReady, branches]);
+  }, [dataReady]);
 
   const stats = useMemo(() => {
     const todayBills = todayStr

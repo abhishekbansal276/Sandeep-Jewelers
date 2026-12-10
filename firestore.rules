@@ -27,6 +27,11 @@ service cloud.firestore {
       allow write: if isOwner();
     }
 
+    // Sync Manifest - Authenticated users can read & bump version timestamps
+    match /settings/sync_versions {
+      allow read, write: if isAuthenticated();
+    }
+
     // Settings - Authenticated users can read, owner can write
     match /settings/{settingId} {
       allow read, list: if isAuthenticated();
@@ -114,11 +119,11 @@ service cloud.firestore {
       allow list: if isAuthenticated();
     }
 
-    // Customer Ledger - Append-only
+    // Customer Ledger
     match /customerLedger/{entryId} {
       allow read: if isAuthenticated() && hasBranchAccess(get(/databases/$(database)/documents/customers/$(resource.data.customerId)).data.originatingBranchId);
-      allow create: if isAuthenticated() && isOwner();
-      allow update, delete: if false;
+      allow create, update: if isAuthenticated() && isOwner();
+      allow delete: if false;
       allow list: if isAuthenticated();
     }
 

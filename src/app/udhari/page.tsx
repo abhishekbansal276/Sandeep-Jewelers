@@ -58,6 +58,8 @@ interface LinkedBillRecord {
   customerName?: string;
   items?: BillLineItem[];
   subtotal?: number;
+  hallmarkCharges?: number;
+  cadCharges?: number;
   totalDiscount?: number;
   totalTax?: number;
   totalAmount: number;
@@ -67,6 +69,31 @@ interface LinkedBillRecord {
   driveFileId?: string;
   driveFileName?: string;
   createdAt: Date;
+}
+
+interface UdhariSubEntry {
+  id: string;
+  billId: string;
+  billNumber: string;
+  billType: 'gst_invoice' | 'rough_estimate';
+  date: Date;
+  billTotal: number;
+  paidAtBilling: number;
+  principalAmount: number;
+  interestRate: number;
+  interestAmount: number;
+  amount: number;
+  repaymentType?: string;
+  durationMonths?: number;
+  emiAmount?: number;
+  dueDate?: Date;
+  itemsSummary?: string;
+  notes?: string;
+}
+
+interface EnrichedUdhariSubEntry extends UdhariSubEntry {
+  linkedBill?: LinkedBillRecord;
+  soldItems: string[];
 }
 
 interface LedgerEntry {
@@ -91,6 +118,7 @@ interface LedgerEntry {
   referenceType: string;
   billNumber?: string;
   udhariId?: string;
+  udhariBreakdown?: UdhariSubEntry[];
   date: Date;
   dueDate?: Date;
   finalDueDate?: Date;
@@ -133,6 +161,7 @@ interface ComputedUdhariRecord {
   customerName: string;
   customerMobile: string;
   soldItems: string[];
+  subEntries: EnrichedUdhariSubEntry[];
   purpose: string;
   totalUdhari: number;
   paidAmount: number;
@@ -416,15 +445,61 @@ export default function UdhariPage() {
             ? 'overdue'
             : 'upcoming';
 
+        const rawBreakdown: UdhariSubEntry[] =
+          c.udhariBreakdown && c.udhariBreakdown.length > 0
+            ? c.udhariBreakdown
+            : [
+                {
+                  id: c.referenceId || c.id,
+                  billId: c.referenceId || '',
+                  billNumber: c.billNumber || linkedBill?.billNumber || c.description || c.referenceId || '-',
+                  billType: linkedBill?.type || 'gst_invoice',
+                  date: c.date,
+                  billTotal: Number(linkedBill?.totalAmount ?? c.principalAmount ?? c.amount) || 0,
+                  paidAtBilling: Number(linkedBill?.paidAmount) || 0,
+                  principalAmount: Number(c.principalAmount ?? c.amount) || 0,
+                  interestRate: Number(c.interestRate) || 0,
+                  interestAmount: Number(c.interestAmount) || 0,
+                  amount: Number(c.amount) || 0,
+                  repaymentType: c.repaymentType,
+                  durationMonths: c.durationMonths,
+                  emiAmount: c.emiAmount,
+                  dueDate: c.dueDate,
+                  itemsSummary: c.itemsSummary,
+                  notes: c.notes,
+                },
+              ];
+
+        const subEntries: EnrichedUdhariSubEntry[] = rawBreakdown.map((sub) => {
+          const subBill =
+            (sub.billId && billsById.get(sub.billId)) ||
+            (sub.billNumber && billsByNumber.get(sub.billNumber)) ||
+            undefined;
+          return {
+            ...sub,
+            linkedBill: subBill,
+            soldItems: formatSoldItemsList(subBill, sub.itemsSummary),
+          };
+        });
+
+        const combinedSoldItems = subEntries.flatMap((s) => s.soldItems);
+
         result.push({
           id: c.id,
           entry: c,
           linkedBill,
-          billNumber: c.billNumber || linkedBill?.billNumber || c.referenceId || '-',
+          billNumber:
+            subEntries.length > 1
+              ? subEntries.map((s) => s.billNumber).filter(Boolean).join(', ')
+              : c.billNumber || linkedBill?.billNumber || c.referenceId || '-',
           customerName: c.customerName || cust?.name || 'Customer',
           customerMobile: c.customerMobile || cust?.mobile || '',
-          soldItems: formatSoldItemsList(linkedBill, c.itemsSummary),
-          purpose: getUdhariPurpose(c, linkedBill),
+          soldItems: combinedSoldItems.length > 0 ? combinedSoldItems : formatSoldItemsList(linkedBill, c.itemsSummary),
+          subEntries,
+          purpose:
+            subEntries.length > 1
+              ? `Combined from ${subEntries.length} bills (${subEntries.map((s) => s.billNumber).join(', ')})`
+              : getUdhariPurpose(c, linkedBill),
           totalUdhari,
           paidAmount,
           remainingAmount,
@@ -1048,28 +1123,50 @@ export default function UdhariPage() {
                                       </div>
                                     )}
                                   </td>
-                                  <td className="max-w-xs">
-                                    <div className="space-y-1">
-                                      {rec.linkedBill || entry.billNumber ? (
-                                        <button
-                                          type="button"
-                                          onClick={() => setViewingEntry(entry)}
-                                          className="inline-flex items-center gap-1 font-mono text-xs font-semibold text-[var(--color-antique-gold)] hover:underline"
+                                  <td className="max-w-sm">
+                                    <div className="space-y-1.5">
+                                      {rec.subEntries.map((sub, subIdx) => (
+                                        <div
+                                          key={`${sub.id}-${subIdx}`}
+                                          className={cn(
+                                            'space-y-0.5',
+                                            rec.subEntries.length > 1 &&
+                                              'p-2 rounded bg-[var(--color-ivory)] border border-[var(--color-border)]/70'
+                                          )}
                                         >
-                                          <ReceiptText className="w-3.5 h-3.5" />
-                                          {rec.billNumber}
-                                        </button>
-                                      ) : null}
-                                      {rec.soldItems.length > 0 && (
-                                        <div className="text-xs text-[var(--color-charcoal)]">
-                                          <span className="font-medium">Sold: </span>
-                                          {rec.soldItems.slice(0, 2).join(', ')}
-                                          {rec.soldItems.length > 2 ? ` +${rec.soldItems.length - 2} more` : ''}
+                                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                            <button
+                                              type="button"
+                                              onClick={() => setViewingEntry(entry)}
+                                              className="inline-flex items-center gap-1 font-mono text-xs font-semibold text-[var(--color-antique-gold)] hover:underline"
+                                            >
+                                              <ReceiptText className="w-3.5 h-3.5" />
+                                              {rec.subEntries.length > 1 ? `#${subIdx + 1} ` : ''}
+                                              {sub.billNumber}
+                                            </button>
+                                            <span className="text-[11px] font-semibold text-[var(--color-charcoal)] tabular-nums">
+                                              {formatCurrency(sub.amount)}
+                                            </span>
+                                          </div>
+                                          {sub.soldItems.length > 0 && (
+                                            <div className="text-xs text-[var(--color-charcoal)]">
+                                              <span className="font-medium">Against: </span>
+                                              {sub.soldItems.slice(0, 2).join(', ')}
+                                              {sub.soldItems.length > 2 ? ` +${sub.soldItems.length - 2} more` : ''}
+                                            </div>
+                                          )}
                                         </div>
-                                      )}
-                                      <div className="text-xs text-[var(--color-charcoal-light)]">
-                                        {rec.purpose}
-                                      </div>
+                                      ))}
+                                      <button
+                                        type="button"
+                                        onClick={() => setViewingEntry(entry)}
+                                        className="inline-flex items-center gap-1 text-xs font-medium text-[var(--color-primary)] hover:underline"
+                                      >
+                                        <Eye className="w-3.5 h-3.5" />
+                                        {rec.subEntries.length > 1
+                                          ? `See all ${rec.subEntries.length} udharies & full details`
+                                          : 'View against what & full details'}
+                                      </button>
                                     </div>
                                   </td>
                                   <td>
@@ -1129,10 +1226,11 @@ export default function UdhariPage() {
                                       <button
                                         type="button"
                                         onClick={() => setViewingEntry(entry)}
-                                        className="btn-ghost p-1.5 text-[var(--color-antique-gold)]"
-                                        title="View Bill & Sold Items"
+                                        className="btn-secondary text-xs py-1 px-2"
+                                        title="See all Udharies & Full Details"
                                       >
-                                        <Eye className="w-4 h-4" />
+                                        <Eye className="w-3.5 h-3.5" />
+                                        {rec.subEntries.length > 1 ? `Udharies (${rec.subEntries.length})` : 'Details'}
                                       </button>
                                       {(rec.linkedBill || entry.billNumber) && (
                                         <button
@@ -1662,25 +1760,48 @@ export default function UdhariPage() {
           </div>
         </div>
       )}
-      {/* Udhari Entry & Linked Bill Details Modal */}
+      {/* Udhari Entry & Linked Bill Details Popup Sheet */}
       {viewingEntry && (() => {
         const udhariRec = udhariRecords.find((r) => r.id === viewingEntry.id);
         const linkedBill = udhariRec?.linkedBill || getLinkedBill(viewingEntry);
         const cust = customers.find((c) => c.id === viewingEntry.customerId);
         const { plan, biyaj } = getRepaymentSummary(viewingEntry);
-        const purposeText = getUdhariPurpose(viewingEntry, linkedBill);
-        const billItems = linkedBill?.items || [];
         const paidSoFar = udhariRec?.paidAmount ?? 0;
         const remainingBal = udhariRec?.remainingAmount ?? viewingEntry.amount;
         const appliedPayments = udhariRec?.appliedPayments || [];
+        const subEntries: EnrichedUdhariSubEntry[] = udhariRec?.subEntries || [
+          {
+            id: viewingEntry.referenceId || viewingEntry.id,
+            billId: viewingEntry.referenceId || '',
+            billNumber: viewingEntry.billNumber || linkedBill?.billNumber || viewingEntry.description || '-',
+            billType: linkedBill?.type || 'gst_invoice',
+            date: viewingEntry.date,
+            billTotal: Number(linkedBill?.totalAmount ?? viewingEntry.principalAmount ?? viewingEntry.amount) || 0,
+            paidAtBilling: Number(linkedBill?.paidAmount) || 0,
+            principalAmount: Number(viewingEntry.principalAmount ?? viewingEntry.amount) || 0,
+            interestRate: Number(viewingEntry.interestRate) || 0,
+            interestAmount: Number(viewingEntry.interestAmount) || 0,
+            amount: Number(viewingEntry.amount) || 0,
+            repaymentType: viewingEntry.repaymentType,
+            durationMonths: viewingEntry.durationMonths,
+            emiAmount: viewingEntry.emiAmount,
+            dueDate: viewingEntry.dueDate,
+            itemsSummary: viewingEntry.itemsSummary,
+            notes: viewingEntry.notes,
+            linkedBill,
+            soldItems: formatSoldItemsList(linkedBill, viewingEntry.itemsSummary),
+          },
+        ];
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-4">
-            <div className="bg-white rounded-xl shadow-[var(--shadow-strong)] max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="bg-white rounded-xl shadow-[var(--shadow-strong)] max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden">
               <div className="flex items-center justify-between border-b border-[var(--color-border)] px-5 py-4 shrink-0">
                 <div>
                   <h2 className="text-lg font-heading font-semibold text-[var(--color-charcoal)] flex items-center gap-2">
                     <ReceiptText className="w-5 h-5 text-[var(--color-antique-gold)]" />
-                    {linkedBill
+                    {subEntries.length > 1
+                      ? `All Udharies (${subEntries.length} Bills) — Full Details`
+                      : linkedBill
                       ? `Bill #${linkedBill.billNumber} — Udhari Details`
                       : `${viewingEntry.description || 'Udhari Entry'} — Details`}
                   </h2>
@@ -1690,7 +1811,7 @@ export default function UdhariPage() {
                       ? ` • ${viewingEntry.customerMobile || cust?.mobile}`
                       : ''}
                     {' • '}
-                    {formatDate(viewingEntry.date)}
+                    Started {formatDate(viewingEntry.date)}
                   </p>
                 </div>
                 <button
@@ -1703,17 +1824,17 @@ export default function UdhariPage() {
               </div>
 
               <div className="p-5 overflow-y-auto space-y-5 flex-1">
-                {/* For What Udhari */}
+                {/* Combined Totals Summary */}
                 <div className="p-4 rounded-lg bg-[var(--color-ivory)] border border-[var(--color-border)] space-y-2">
-                  <p className="text-xs font-semibold uppercase tracking-wider text-[var(--color-charcoal-light)]">
-                    For What Udhari
-                  </p>
-                  <p className="text-sm font-medium text-[var(--color-charcoal)]">{purposeText}</p>
-                  {viewingEntry.notes && (
-                    <p className="text-xs text-[var(--color-charcoal-light)]">
-                      Note: {viewingEntry.notes}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-[var(--color-charcoal-light)]">
+                      Udhari Summary ({subEntries.length} {subEntries.length === 1 ? 'bill' : 'bills'})
                     </p>
-                  )}
+                    <p className="text-xs text-[var(--color-charcoal-light)]">
+                      Plan: {plan || 'Standard'}
+                      {viewingEntry.dueDate ? ` • Due ${formatDate(viewingEntry.dueDate)}` : ''}
+                    </p>
+                  </div>
                   <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 pt-2 border-t border-[var(--color-border)] text-sm">
                     <div>
                       <p className="text-xs text-[var(--color-charcoal-light)]">Principal</p>
@@ -1751,10 +1872,172 @@ export default function UdhariPage() {
                       </p>
                     </div>
                   </div>
-                  <p className="text-xs text-[var(--color-charcoal-light)]">
-                    Plan: {plan || 'Standard'}
-                    {viewingEntry.dueDate ? ` • Due ${formatDate(viewingEntry.dueDate)}` : ''}
-                  </p>
+                </div>
+
+                {/* Every Udhari Separately Against What */}
+                <div className="space-y-4">
+                  <h3 className="text-sm font-semibold text-[var(--color-charcoal)] flex items-center gap-1.5">
+                    <Package className="w-4 h-4 text-[var(--color-antique-gold)]" />
+                    Every Udhari &amp; Items Sold ({subEntries.length})
+                  </h3>
+
+                  {subEntries.map((sub, subIdx) => {
+                    const subBill = sub.linkedBill;
+                    const subItems = subBill?.items || [];
+                    const subBillLabel = sub.billType === 'rough_estimate' ? 'Rough Estimate' : 'GST Invoice';
+                    return (
+                      <div
+                        key={`${sub.id}-${subIdx}`}
+                        className="rounded-lg border border-[var(--color-border)] bg-white overflow-hidden"
+                      >
+                        <div className="px-4 py-3 bg-[var(--color-cream)] border-b border-[var(--color-border)] flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="badge badge-primary">Udhari #{subIdx + 1}</span>
+                            <span className="font-mono font-semibold text-sm text-[var(--color-antique-gold)]">
+                              {sub.billNumber}
+                            </span>
+                            <span className="badge badge-neutral">{subBillLabel}</span>
+                            <span className="text-xs text-[var(--color-charcoal-light)]">
+                              {formatDate(sub.date)}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-sm font-bold text-[var(--color-error)] tabular-nums">
+                              +{formatCurrency(sub.amount)}
+                            </span>
+                            {sub.billNumber && sub.billNumber !== '-' && (
+                              <button
+                                type="button"
+                                disabled={downloadingKey === `sub-${sub.id}-${subIdx}`}
+                                onClick={() =>
+                                  handleDownloadLinkedBill(
+                                    `sub-${sub.id}-${subIdx}`,
+                                    { ...viewingEntry, billNumber: sub.billNumber },
+                                    subBill
+                                  )
+                                }
+                                className="btn-secondary text-xs py-1 px-2"
+                              >
+                                {downloadingKey === `sub-${sub.id}-${subIdx}` ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Download className="w-3.5 h-3.5" />
+                                )}
+                                Download PDF
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="p-4 space-y-3">
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                            <div>
+                              <span className="text-[var(--color-charcoal-light)]">Bill Total: </span>
+                              <strong>{formatCurrency(sub.billTotal)}</strong>
+                            </div>
+                            <div>
+                              <span className="text-[var(--color-charcoal-light)]">Paid at Billing: </span>
+                              <strong className="text-[var(--color-success)]">
+                                {formatCurrency(sub.paidAtBilling)}
+                              </strong>
+                            </div>
+                            <div>
+                              <span className="text-[var(--color-charcoal-light)]">Udhari Principal: </span>
+                              <strong>{formatCurrency(sub.principalAmount)}</strong>
+                            </div>
+                            <div>
+                              <span className="text-[var(--color-charcoal-light)]">Biyaj: </span>
+                              <strong className="text-[var(--color-warning)]">
+                                {sub.interestRate > 0
+                                  ? `${sub.interestRate}% (+${formatCurrency(sub.interestAmount)})`
+                                  : '0%'}
+                              </strong>
+                            </div>
+                          </div>
+                          {sub.notes && (
+                            <p className="text-xs text-[var(--color-charcoal-light)]">
+                              Details: {sub.notes}
+                            </p>
+                          )}
+                          {((Number(subBill?.hallmarkCharges) || 0) > 0 ||
+                            (Number(subBill?.cadCharges) || 0) > 0) && (
+                            <div className="flex flex-wrap items-center gap-4 text-xs text-[var(--color-charcoal-light)]">
+                              {(Number(subBill?.hallmarkCharges) || 0) > 0 && (
+                                <span>
+                                  Hallmark Charges:{' '}
+                                  <strong className="text-[var(--color-charcoal)] tabular-nums">
+                                    +{formatCurrency(Number(subBill?.hallmarkCharges) || 0)}
+                                  </strong>
+                                </span>
+                              )}
+                              {(Number(subBill?.cadCharges) || 0) > 0 && (
+                                <span>
+                                  CAD Charges:{' '}
+                                  <strong className="text-[var(--color-charcoal)] tabular-nums">
+                                    +{formatCurrency(Number(subBill?.cadCharges) || 0)}
+                                  </strong>
+                                </span>
+                              )}
+                            </div>
+                          )}
+
+                          {subItems.length > 0 ? (
+                            <div className="table-container border border-[var(--color-border)] rounded-lg">
+                              <table className="table">
+                                <thead>
+                                  <tr>
+                                    <th>#</th>
+                                    <th>Item Sold</th>
+                                    <th>Metal / Purity</th>
+                                    <th className="text-right">Gross Wt</th>
+                                    <th className="text-right">Stone Wt</th>
+                                    <th className="text-right">Net Wt</th>
+                                    <th className="text-right">Rate/g</th>
+                                    <th className="text-right">Making</th>
+                                    <th className="text-right">Total</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {subItems.map((it, idx) => {
+                                    const m = computeLineItemMetrics(it);
+                                    return (
+                                      <tr key={idx}>
+                                        <td>{idx + 1}</td>
+                                        <td>
+                                          <div className="font-medium text-[var(--color-charcoal)]">
+                                            {it.category || 'Item'}
+                                          </div>
+                                          {it.productCode && (
+                                            <div className="text-xs font-mono text-[var(--color-charcoal-light)]">
+                                              {it.productCode}{it.huid ? ` • HUID: ${it.huid}` : ''}
+                                            </div>
+                                          )}
+                                        </td>
+                                        <td>{[it.metal, it.purity].filter(Boolean).join(' ') || '-'}</td>
+                                        <td className="text-right tabular-nums">{formatWeight(it.grossWeight || 0)}</td>
+                                        <td className="text-right tabular-nums">{formatWeight(it.stoneWeight || 0)}</td>
+                                        <td className="text-right tabular-nums font-medium">{formatWeight(m.netWt)}</td>
+                                        <td className="text-right tabular-nums">{formatCurrency(it.rate || 0)}</td>
+                                        <td className="text-right tabular-nums">{formatCurrency(m.makingAmount)}</td>
+                                        <td className="text-right tabular-nums font-semibold">
+                                          {formatCurrency(m.lineTotal)}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          ) : sub.itemsSummary ? (
+                            <div className="p-2.5 rounded bg-[var(--color-ivory)] text-xs text-[var(--color-charcoal)]">
+                              <strong>Items Sold: </strong>
+                              {sub.itemsSummary}
+                            </div>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
 
                 {appliedPayments.length > 0 && (
@@ -1788,84 +2071,6 @@ export default function UdhariPage() {
                     </div>
                   </div>
                 )}
-
-                {/* Linked Bill Summary & What Was Sold */}
-                {linkedBill ? (
-                  <div className="space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-sm font-semibold text-[var(--color-charcoal)] flex items-center gap-1.5">
-                        <Package className="w-4 h-4 text-[var(--color-antique-gold)]" />
-                        What Was Sold ({billItems.length} {billItems.length === 1 ? 'item' : 'items'})
-                      </h3>
-                      <div className="flex flex-wrap gap-3 text-xs">
-                        <span className="badge badge-neutral">
-                          {linkedBill.type === 'gst_invoice' ? 'GST Invoice' : 'Rough Estimate'}
-                        </span>
-                        <span>
-                          Bill Total: <strong>{formatCurrency(linkedBill.totalAmount)}</strong>
-                        </span>
-                        <span className="text-[var(--color-success)]">
-                          Paid at Billing: <strong>{formatCurrency(linkedBill.paidAmount || 0)}</strong>
-                        </span>
-                        <span className="text-[var(--color-error)]">
-                          Udhari Balance: <strong>{formatCurrency(linkedBill.balanceDue || 0)}</strong>
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="table-container border border-[var(--color-border)] rounded-lg">
-                      <table className="table">
-                        <thead>
-                          <tr>
-                            <th>#</th>
-                            <th>Item Sold</th>
-                            <th>Metal / Purity</th>
-                            <th className="text-right">Gross Wt</th>
-                            <th className="text-right">Stone Wt</th>
-                            <th className="text-right">Net Wt</th>
-                            <th className="text-right">Rate/g</th>
-                            <th className="text-right">Making</th>
-                            <th className="text-right">Total</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {billItems.map((it, idx) => {
-                            const m = computeLineItemMetrics(it);
-                            return (
-                              <tr key={idx}>
-                                <td>{idx + 1}</td>
-                                <td>
-                                  <div className="font-medium text-[var(--color-charcoal)]">
-                                    {it.category || 'Item'}
-                                  </div>
-                                  {it.productCode && (
-                                    <div className="text-xs font-mono text-[var(--color-charcoal-light)]">
-                                      {it.productCode}{it.huid ? ` • HUID: ${it.huid}` : ''}
-                                    </div>
-                                  )}
-                                </td>
-                                <td>{[it.metal, it.purity].filter(Boolean).join(' ') || '-'}</td>
-                                <td className="text-right tabular-nums">{formatWeight(it.grossWeight || 0)}</td>
-                                <td className="text-right tabular-nums">{formatWeight(it.stoneWeight || 0)}</td>
-                                <td className="text-right tabular-nums font-medium">{formatWeight(m.netWt)}</td>
-                                <td className="text-right tabular-nums">{formatCurrency(it.rate || 0)}</td>
-                                <td className="text-right tabular-nums">{formatCurrency(m.makingAmount)}</td>
-                                <td className="text-right tabular-nums font-semibold">
-                                  {formatCurrency(m.lineTotal)}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                ) : viewingEntry.itemsSummary ? (
-                  <div className="p-3 rounded-lg border border-[var(--color-border)] text-sm">
-                    <p className="text-xs font-semibold text-[var(--color-charcoal-light)] mb-1">Items Sold</p>
-                    <p className="text-[var(--color-charcoal)]">{viewingEntry.itemsSummary}</p>
-                  </div>
-                ) : null}
               </div>
 
               <div className="flex flex-wrap justify-end gap-3 border-t border-[var(--color-border)] bg-[var(--color-ivory)]/60 px-5 py-3.5 shrink-0">

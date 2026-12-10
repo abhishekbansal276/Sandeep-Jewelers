@@ -3,9 +3,10 @@
 
 import React, { useState, useRef, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { LogOut, User, Menu, ChevronDown, Building2, Search, X } from 'lucide-react';
+import { LogOut, User, Menu, ChevronDown, Building2, Search, X, RefreshCw } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useConfirm } from '@/context/ConfirmContext';
+import { forceSyncAllData } from '@/lib/firestore-helpers';
 import { cx } from '@/utils/tailwind';
 
 interface HeaderProps {
@@ -19,6 +20,7 @@ export function Header({ sidebarCollapsed = false, onMenuClick }: HeaderProps) {
   const { confirm } = useConfirm();
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showMobileSearch, setShowMobileSearch] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [searchText, setSearchText] = useState('');
   const userMenuRef = useRef<HTMLDivElement>(null);
 
@@ -113,6 +115,25 @@ export function Header({ sidebarCollapsed = false, onMenuClick }: HeaderProps) {
             aria-label={showMobileSearch ? 'Close search' : 'Open search'}
           >
             {showMobileSearch ? <X className="w-5 h-5" /> : <Search className="w-5 h-5" />}
+          </button>
+
+          <button
+            type="button"
+            disabled={syncing}
+            onClick={async () => {
+              setSyncing(true);
+              try {
+                await forceSyncAllData();
+                window.location.reload();
+              } finally {
+                setSyncing(false);
+              }
+            }}
+            className="p-2 rounded-lg text-[var(--color-charcoal-light)] hover:bg-[var(--color-warm-gray)] transition-colors"
+            title="Sync Latest Data"
+            aria-label="Sync Latest Data"
+          >
+            <RefreshCw className={cx('w-4 h-4', syncing && 'animate-spin')} />
           </button>
 
           <div className="relative" ref={userMenuRef}>

@@ -79,6 +79,8 @@ export interface BillPdfPayload {
   items: BillPdfItemRow[];
   payments: BillPdfPaymentRow[];
   subtotal: number;
+  hallmarkCharges?: number;
+  cadCharges?: number;
   totalDiscount: number;
   taxableValue: number;
   cgst: number;
@@ -88,6 +90,7 @@ export interface BillPdfPayload {
   totalAmount: number;
   paidAmount: number;
   balanceDue: number;
+  previousUdhari?: number;
   udhariSummary?: string;
   notes?: string;
 }
@@ -195,6 +198,8 @@ async function createBillPDFDocument(bill: BillPdfPayload): Promise<{ doc: JsPDF
     const makingLabel =
       item.makingType === 'percentage' && item.makingCharges
         ? `${pdfCurrency(item.makingAmount)} (${item.makingCharges}%)`
+        : item.makingType === 'per_gram' && item.makingCharges
+        ? `${pdfCurrency(item.makingAmount)} (${pdfCurrency(item.makingCharges)}/g)`
         : pdfCurrency(item.makingAmount);
 
     return [
@@ -327,6 +332,12 @@ async function createBillPDFDocument(bill: BillPdfPayload): Promise<{ doc: JsPDF
   };
 
   drawTotalRow('Subtotal:', pdfCurrency(bill.subtotal));
+  if ((bill.hallmarkCharges || 0) > 0) {
+    drawTotalRow('Hallmark Charges:', `+${pdfCurrency(bill.hallmarkCharges || 0)}`);
+  }
+  if ((bill.cadCharges || 0) > 0) {
+    drawTotalRow('CAD Charges:', `+${pdfCurrency(bill.cadCharges || 0)}`);
+  }
   if (bill.totalDiscount > 0) {
     drawTotalRow('Total Discount:', `-${pdfCurrency(bill.totalDiscount)}`);
   }
@@ -348,6 +359,16 @@ async function createBillPDFDocument(bill: BillPdfPayload): Promise<{ doc: JsPDF
     drawTotalRow('Remaining Amount:', pdfCurrency(bill.balanceDue), true, [185, 28, 28]);
   } else {
     drawTotalRow('Remaining Amount:', pdfCurrency(0), false, [21, 128, 61]);
+  }
+
+  if (!isGst && bill.previousUdhari && bill.previousUdhari > 0) {
+    drawTotalRow('Purani Udhari (Prev.):', `+${pdfCurrency(bill.previousUdhari)}`, true, [180, 83, 9]);
+    drawTotalRow(
+      'Kul Baaki (With Purani):',
+      pdfCurrency(Math.max(0, bill.balanceDue) + bill.previousUdhari),
+      true,
+      [185, 28, 28]
+    );
   }
 
   // Amount in words

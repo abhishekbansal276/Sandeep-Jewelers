@@ -33,10 +33,11 @@ import { useAuth } from '@/context/AuthContext';
 import { useConfirm } from '@/context/ConfirmContext';
 import { addDocument, deleteDocument, fetchCollection, updateDocument } from '@/lib/firestore-helpers';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { KarigarFormModal } from '@/components/karigars/KarigarFormModal';
 
 const CATEGORIES = ['Ring', 'Chain', 'Necklace', 'Earrings', 'Bracelet', 'Bangle', 'Pendant', 'Anklet', 'Coin', 'Other'];
 const METALS = ['Gold', 'Silver', 'Platinum', 'Diamond', 'Other'];
-const PURITIES = ['24K', '22K', '20K', '18K', '999', '916', '833', '750'];
+const PURITIES = ['24K', '22K', '20K', '18K', '999', '916', '833', '750', '700'];
 const STATUSES = ['available', 'reserved', 'sold', 'returned', 'damaged', 'transferred'];
 
 interface ProductFormValues {
@@ -85,6 +86,9 @@ export default function InventoryPage() {
   const [transferToBranch, setTransferToBranch] = useState('');
   const [showFindProductModal, setShowFindProductModal] = useState(false);
   const [findProductQuery, setFindProductQuery] = useState('');
+  const [showKarigarModal, setShowKarigarModal] = useState(false);
+  const [editingKarigar, setEditingKarigar] = useState<Karigar | null>(null);
+  const [selectCreatedSupplierOnSave, setSelectCreatedSupplierOnSave] = useState(false);
 
   const {
     register,
@@ -171,6 +175,27 @@ export default function InventoryPage() {
   }, [products, findProductQuery]);
 
   const findProductsPagination = usePagination(findProductsFiltered, 8);
+
+  const handleDeleteKarigar = async (karigar: Karigar) => {
+    if (deletingId) return;
+    const ok = await confirm({
+      title: 'Delete Karigar / Supplier',
+      message: `Are you sure you want to delete "${karigar.name}"? This action cannot be undone.`,
+      confirmLabel: 'Delete',
+      variant: 'danger',
+    });
+    if (!ok) return;
+    setDeletingId(karigar.id);
+    try {
+      await deleteDocument('karigars', karigar.id);
+      setKarigars((prev) => prev.filter((k) => k.id !== karigar.id));
+      toast.success(`${karigar.name} deleted`);
+    } catch {
+      toast.error('Failed to delete entry');
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   const handleFindProductForModal = () => {
     setFindProductQuery((watch('code') || '').trim());
@@ -498,6 +523,20 @@ export default function InventoryPage() {
               <button onClick={handleNewProduct} className="btn-primary">
                 <Plus className="w-4 h-4" />
                 Add Product
+              </button>
+            )}
+            {activeTab === 'karigars' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingKarigar(null);
+                  setSelectCreatedSupplierOnSave(false);
+                  setShowKarigarModal(true);
+                }}
+                className="btn-primary"
+              >
+                <Plus className="w-4 h-4" />
+                Add Karigar / Supplier
               </button>
             )}
           </div>
@@ -860,26 +899,72 @@ export default function InventoryPage() {
                       <thead>
                         <tr>
                           <th>Name</th>
+                          <th>Type</th>
                           <th>Contact</th>
                           <th>Items Supplied</th>
                           <th className="text-right">Total Weight</th>
                           <th className="text-right">Total Value</th>
                           <th className="text-right">Outstanding</th>
+                          <th className="text-right">Actions</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {karigarsPagination.paginatedItems.map((karigar) => (
-                          <tr key={karigar.id}>
-                            <td className="font-medium">{karigar.name}</td>
-                            <td>{karigar.contact}</td>
-                            <td>{karigar.itemsSupplied?.join(', ') || '-'}</td>
-                            <td className="text-right">{formatWeight(karigar.weightSummary || 0)}</td>
-                            <td className="text-right">{formatCurrency(karigar.valueSummary || 0)}</td>
-                            <td className="text-right text-[var(--color-warning)]">
-                              {formatCurrency(karigar.outstanding || 0)}
+                        {karigarsPagination.paginatedItems.length === 0 ? (
+                          <tr>
+                            <td colSpan={8} className="text-center py-8 text-sm text-[var(--color-charcoal-light)]">
+                              No karigars or suppliers added yet. Click &ldquo;Add Karigar / Supplier&rdquo; above to create one.
                             </td>
                           </tr>
-                        ))}
+                        ) : (
+                          karigarsPagination.paginatedItems.map((karigar) => (
+                            <tr key={karigar.id}>
+                              <td className="font-medium">{karigar.name}</td>
+                              <td>
+                                <span className="badge badge-neutral capitalize">
+                                  {karigar.role === 'both'
+                                    ? 'Both'
+                                    : karigar.role || 'karigar'}
+                                </span>
+                              </td>
+                              <td>{karigar.contact}</td>
+                              <td>{karigar.itemsSupplied?.join(', ') || '-'}</td>
+                              <td className="text-right">{formatWeight(karigar.weightSummary || 0)}</td>
+                              <td className="text-right">{formatCurrency(karigar.valueSummary || 0)}</td>
+                              <td className="text-right text-[var(--color-warning)]">
+                                {formatCurrency(karigar.outstanding || 0)}
+                              </td>
+                              <td>
+                                <div className="flex items-center justify-end gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingKarigar(karigar);
+                                      setSelectCreatedSupplierOnSave(false);
+                                      setShowKarigarModal(true);
+                                    }}
+                                    className="btn-ghost p-1.5 text-[var(--color-antique-gold)]"
+                                    title="Edit Karigar / Supplier"
+                                  >
+                                    <Edit className="w-4 h-4" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={deletingId === karigar.id}
+                                    onClick={() => handleDeleteKarigar(karigar)}
+                                    className="btn-ghost p-1.5 text-[var(--color-error)]"
+                                    title="Delete Karigar / Supplier"
+                                  >
+                                    {deletingId === karigar.id ? (
+                                      <Loader2 className="w-4 h-4 animate-spin" />
+                                    ) : (
+                                      <Trash2 className="w-4 h-4" />
+                                    )}
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          ))
+                        )}
                       </tbody>
                     </table>
                     <Pagination
@@ -1190,23 +1275,38 @@ export default function InventoryPage() {
                 </div>
                 <div>
                   <label className="label">Karigar / Supplier *</label>
-                  <select
-                    {...register('supplierId', { required: 'Karigar / Supplier is required' })}
-                    className={cn('input', errors.supplierId && 'input-error')}
-                  >
-                    <option value="">Select</option>
-                    {karigars.map((k) => (
-                      <option key={k.id} value={k.id}>
-                        {k.name}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="flex items-center gap-2">
+                    <select
+                      {...register('supplierId', { required: 'Karigar / Supplier is required' })}
+                      className={cn('input flex-1', errors.supplierId && 'input-error')}
+                    >
+                      <option value="">Select</option>
+                      {karigars.map((k) => (
+                        <option key={k.id} value={k.id}>
+                          {k.name}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingKarigar(null);
+                        setSelectCreatedSupplierOnSave(true);
+                        setShowKarigarModal(true);
+                      }}
+                      className="btn-secondary shrink-0 px-3"
+                      title="Quick Add Karigar / Supplier"
+                    >
+                      <Plus className="w-4 h-4" />
+                      Add
+                    </button>
+                  </div>
                   {errors.supplierId && (
                     <p className="text-xs text-[var(--color-error)] mt-1">{errors.supplierId.message}</p>
                   )}
                   {karigars.length === 0 && (
                     <p className="text-xs text-[var(--color-charcoal-light)] mt-1">
-                      No karigars found. Add one in the Karigars tab first.
+                      Click &ldquo;+ Add&rdquo; or use the Karigars &amp; Suppliers tab to create one.
                     </p>
                   )}
                 </div>
@@ -1360,6 +1460,23 @@ export default function InventoryPage() {
           </div>
         </div>
       )}
+      <KarigarFormModal
+        isOpen={showKarigarModal}
+        editingKarigar={editingKarigar}
+        onClose={() => {
+          setShowKarigarModal(false);
+          setSelectCreatedSupplierOnSave(false);
+        }}
+        onSaved={(saved, isEdit) => {
+          setKarigars((prev) =>
+            isEdit ? prev.map((k) => (k.id === saved.id ? saved : k)) : [saved, ...prev]
+          );
+          if (!isEdit && selectCreatedSupplierOnSave) {
+            setValue('supplierId', saved.id, { shouldValidate: true });
+          }
+          setSelectCreatedSupplierOnSave(false);
+        }}
+      />
     </MainLayout>
   );
 }

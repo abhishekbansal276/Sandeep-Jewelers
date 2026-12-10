@@ -15,7 +15,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { auth, db } from '@/lib/firebase';
-import { fetchCollection, invalidateCollectionCache } from '@/lib/firestore-helpers';
+import { clearAllLocalCaches, fetchCollection, invalidateCollectionCache } from '@/lib/firestore-helpers';
 import { Branch, User } from '@/types';
 
 interface AuthContextType {
@@ -112,14 +112,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               updatedAt: userData.updatedAt ? convertTimestamp(userData.updatedAt) : undefined,
             };
 
-            await setDoc(
-              userRef,
-              {
-                lastLoginAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              },
-              { merge: true }
-            );
+            const pingKey = `erp_login_ping_${fbUser.uid}`;
+            const alreadyPinged = typeof window !== 'undefined' && sessionStorage.getItem(pingKey) === '1';
+            if (!alreadyPinged) {
+              await setDoc(
+                userRef,
+                {
+                  lastLoginAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                },
+                { merge: true }
+              );
+              if (typeof window !== 'undefined') sessionStorage.setItem(pingKey, '1');
+            }
           } else {
             // Check if a pre-configured user document exists matching this email
             let preExistingData: Record<string, unknown> | null = null;
@@ -179,7 +184,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setLoading(false);
         }
       } else {
-        invalidateCollectionCache();
+        void clearAllLocalCaches();
         setUser(null);
         setFirebaseUser(null);
         setBranches([]);
@@ -194,7 +199,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [loadBranches]);
 
   const logout = async () => {
-    invalidateCollectionCache();
+    if (user?.uid && typeof window !== 'undefined') {
+      sessionStorage.removeItem(`erp_login_ping_${user.uid}`);
+    }
+    await clearAllLocalCaches();
     await signOut(auth);
     localStorage.removeItem('selectedBranchId');
   };

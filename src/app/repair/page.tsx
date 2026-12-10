@@ -30,10 +30,11 @@ import { useAuth } from '@/context/AuthContext';
 import { useConfirm } from '@/context/ConfirmContext';
 import { addDocument, deleteDocument, fetchCollection, updateDocument } from '@/lib/firestore-helpers';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { KarigarFormModal } from '@/components/karigars/KarigarFormModal';
 
 const CATEGORIES = ['Ring', 'Chain', 'Necklace', 'Earrings', 'Bracelet', 'Bangle', 'Pendant', 'Anklet', 'Coin', 'Other'];
 const METALS = ['Gold', 'Silver', 'Platinum', 'Diamond', 'Other'];
-const PURITIES = ['24K', '22K', '20K', '18K', '999', '950', '925', '916', '833', '750'];
+const PURITIES = ['24K', '22K', '20K', '18K', '999', '950', '925', '916', '833', '750', '700'];
 
 const REPAIR_STATUSES: { value: RepairJob['status']; label: string; badge: string }[] = [
   { value: 'received', label: 'Received', badge: 'badge-info' },
@@ -100,6 +101,7 @@ export default function RepairPage() {
   const [showCustomerPicker, setShowCustomerPicker] = useState(false);
   const [customerPickerQuery, setCustomerPickerQuery] = useState('');
   const [showNewCustomerModal, setShowNewCustomerModal] = useState(false);
+  const [showKarigarModal, setShowKarigarModal] = useState(false);
 
   const {
     register,
@@ -180,6 +182,15 @@ export default function RepairPage() {
     () => customers.find((c) => c.id === selectedCustomerId) || null,
     [customers, selectedCustomerId]
   );
+
+  const repairKarigars = useMemo(() => {
+    const filtered = karigars.filter(
+      (k) =>
+        (k.role || 'karigar') !== 'supplier' ||
+        (editingRepair?.karigarId && k.id === editingRepair.karigarId)
+    );
+    return filtered.sort((a, b) => a.name.localeCompare(b.name));
+  }, [karigars, editingRepair]);
 
   const estimatedCostVal = Number(watch('estimatedCost')) || 0;
   const advancePaidVal = Number(watch('advancePaid')) || 0;
@@ -980,14 +991,31 @@ export default function RepairPage() {
 
                 <div>
                   <label className="label">Assigned Karigar (Optional)</label>
-                  <select {...register('karigarId')} className="input">
-                    <option value="">Select Karigar</option>
-                    {karigars.map((k) => (
-                      <option key={k.id} value={k.id}>
-                        {k.name}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="flex items-center gap-2">
+                    <select {...register('karigarId')} className="input flex-1">
+                      <option value="">Select Karigar</option>
+                      {repairKarigars.map((k) => (
+                        <option key={k.id} value={k.id}>
+                          {k.name}
+                          {k.contact ? ` (${k.contact})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => setShowKarigarModal(true)}
+                      className="btn-secondary shrink-0 px-3"
+                      title="Quick Add Karigar"
+                    >
+                      <Plus className="w-4 h-4" />
+                      Add
+                    </button>
+                  </div>
+                  {repairKarigars.length === 0 && (
+                    <p className="text-xs text-[var(--color-charcoal-light)] mt-1">
+                      No karigars found. Click &ldquo;+ Add&rdquo; or add one in Karigars &amp; Suppliers.
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="label">Received Date</label>
@@ -1354,6 +1382,19 @@ export default function RepairPage() {
           </div>
         </div>
       )}
+      <KarigarFormModal
+        isOpen={showKarigarModal}
+        editingKarigar={null}
+        onClose={() => setShowKarigarModal(false)}
+        onSaved={(saved, isEdit) => {
+          setKarigars((prev) =>
+            isEdit ? prev.map((k) => (k.id === saved.id ? saved : k)) : [saved, ...prev]
+          );
+          if (!isEdit) {
+            setValue('karigarId', saved.id, { shouldValidate: true });
+          }
+        }}
+      />
     </MainLayout>
   );
 }
