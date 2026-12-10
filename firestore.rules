@@ -54,26 +54,28 @@ service cloud.firestore {
       allow list: if isOwner() || isAuthenticated();
     }
 
-    // Customers - Authenticated users with branch access can read/write
+    // Customers - Authenticated users with branch access or owner can read/write
     match /customers/{customerId} {
-      allow read: if isAuthenticated() && hasBranchAccess(resource.data.originatingBranchId);
-      allow write: if isAuthenticated() && hasBranchAccess(resource.data.originatingBranchId);
+      allow read: if isAuthenticated() && (isOwner() || hasBranchAccess(resource.data.originatingBranchId));
+      allow create: if isAuthenticated() && (isOwner() || hasBranchAccess(request.resource.data.originatingBranchId));
+      allow update, delete: if isAuthenticated() && (isOwner() || hasBranchAccess(resource.data.originatingBranchId));
       allow list: if isAuthenticated();
     }
 
-    // Products - Branch-scoped access
+    // Products - Owner or branch-scoped access
     match /products/{productId} {
-      allow read: if isAuthenticated() && hasBranchAccess(resource.data.currentBranchId);
-      allow write: if isAuthenticated() && hasBranchAccess(resource.data.currentBranchId) && isOwner();
+      allow read: if isAuthenticated() && (isOwner() || hasBranchAccess(resource.data.currentBranchId));
+      allow create: if isOwner();
+      allow update, delete: if isOwner();
       allow list: if isAuthenticated();
     }
 
     // Stock Movements - Immutable append-only for most, owner can write
     match /stockMovements/{movementId} {
       allow read: if isAuthenticated() && (
-        hasBranchAccess(resource.data.fromBranchId) || hasBranchAccess(resource.data.toBranchId)
+        isOwner() || hasBranchAccess(resource.data.fromBranchId) || hasBranchAccess(resource.data.toBranchId)
       );
-      allow create: if isAuthenticated() && isOwner();
+      allow create: if isOwner();
       allow update, delete: if false; // Immutable - use compensating entries
       allow list: if isAuthenticated();
     }
@@ -85,11 +87,11 @@ service cloud.firestore {
       allow list: if isAuthenticated();
     }
 
-    // Bills - Branch-scoped, immutable once finalized (except saving archive file metadata)
+    // Bills - Owner / branch-scoped, immutable once finalized (except saving archive file metadata)
     match /bills/{billId} {
-      allow read: if isAuthenticated() && hasBranchAccess(resource.data.branchId);
-      allow create: if isAuthenticated() && hasBranchAccess(request.resource.data.branchId) && isOwner();
-      allow update: if isAuthenticated() && hasBranchAccess(resource.data.branchId) && isOwner() && (
+      allow read: if isAuthenticated() && (isOwner() || hasBranchAccess(resource.data.branchId));
+      allow create: if isOwner();
+      allow update: if isOwner() && (
         resource.data.status != 'finalized' ||
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['driveFileId', 'driveFileName', 'updatedAt'])
       );
@@ -104,10 +106,10 @@ service cloud.firestore {
       allow list: if isAuthenticated();
     }
 
-    // Payments - Branch-scoped
+    // Payments - Owner / branch-scoped
     match /payments/{paymentId} {
-      allow read: if isAuthenticated() && hasBranchAccess(resource.data.branchId);
-      allow create: if isAuthenticated() && hasBranchAccess(request.resource.data.branchId) && isOwner();
+      allow read: if isAuthenticated() && (isOwner() || hasBranchAccess(resource.data.branchId));
+      allow create: if isOwner();
       allow update, delete: if false; // Immutable - use reversal entries
       allow list: if isAuthenticated();
     }
@@ -134,10 +136,10 @@ service cloud.firestore {
       allow list: if isAuthenticated();
     }
 
-    // Kitty Schemes - Branch-scoped
+    // Kitty Schemes - Owner / branch-scoped
     match /kittySchemes/{schemeId} {
-      allow read: if isAuthenticated() && hasBranchAccess(resource.data.branchId);
-      allow write: if isAuthenticated() && hasBranchAccess(resource.data.branchId) && isOwner();
+      allow read: if isAuthenticated() && (isOwner() || hasBranchAccess(resource.data.branchId));
+      allow create, update, delete: if isOwner();
       allow list: if isAuthenticated();
     }
 
@@ -158,23 +160,23 @@ service cloud.firestore {
 
     // Girvi Records
     match /girviRecords/{recordId} {
-      allow read: if isAuthenticated() && hasBranchAccess(resource.data.branchId);
-      allow write: if isAuthenticated() && hasBranchAccess(resource.data.branchId) && isOwner();
+      allow read: if isAuthenticated() && (isOwner() || hasBranchAccess(resource.data.branchId));
+      allow create, update, delete: if isOwner();
       allow list: if isAuthenticated();
     }
 
     // Girvi Transactions
     match /girviTransactions/{transactionId} {
-      allow read: if isAuthenticated() && hasBranchAccess(get(/databases/$(database)/documents/girviRecords/$(resource.data.recordId)).data.branchId);
-      allow create: if isAuthenticated() && isOwner();
+      allow read: if isAuthenticated() && (isOwner() || hasBranchAccess(get(/databases/$(database)/documents/girviRecords/$(resource.data.recordId)).data.branchId));
+      allow create: if isOwner();
       allow update, delete: if false;
       allow list: if isAuthenticated();
     }
 
     // Orders
     match /orders/{orderId} {
-      allow read: if isAuthenticated() && hasBranchAccess(resource.data.branchId);
-      allow write: if isAuthenticated() && hasBranchAccess(resource.data.branchId) && isOwner();
+      allow read: if isAuthenticated() && (isOwner() || hasBranchAccess(resource.data.branchId));
+      allow create, update, delete: if isOwner();
       allow list: if isAuthenticated();
     }
 
