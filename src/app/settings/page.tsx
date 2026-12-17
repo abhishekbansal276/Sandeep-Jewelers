@@ -28,14 +28,45 @@ import { useAuth } from '@/context/AuthContext';
 import { useConfirm } from '@/context/ConfirmContext';
 import { addDocument, deleteDocument, fetchCollection, fetchDoc, saveDocument, updateDocument } from '@/lib/firestore-helpers';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { formatSequentialBillNumber } from '@/lib/billing-helpers';
 
 const STATES = [
+  { code: '35', name: 'Andaman and Nicobar Islands' },
+  { code: '37', name: 'Andhra Pradesh' },
+  { code: '12', name: 'Arunachal Pradesh' },
+  { code: '18', name: 'Assam' },
+  { code: '10', name: 'Bihar' },
+  { code: '04', name: 'Chandigarh' },
+  { code: '22', name: 'Chhattisgarh' },
+  { code: '26', name: 'Dadra and Nagar Haveli and Daman and Diu' },
   { code: '07', name: 'Delhi' },
+  { code: '30', name: 'Goa' },
   { code: '24', name: 'Gujarat' },
-  { code: '27', name: 'Maharashtra' },
+  { code: '06', name: 'Haryana' },
+  { code: '02', name: 'Himachal Pradesh' },
+  { code: '01', name: 'Jammu and Kashmir' },
+  { code: '20', name: 'Jharkhand' },
   { code: '29', name: 'Karnataka' },
+  { code: '32', name: 'Kerala' },
+  { code: '38', name: 'Ladakh' },
+  { code: '31', name: 'Lakshadweep' },
+  { code: '23', name: 'Madhya Pradesh' },
+  { code: '27', name: 'Maharashtra' },
+  { code: '14', name: 'Manipur' },
+  { code: '17', name: 'Meghalaya' },
+  { code: '15', name: 'Mizoram' },
+  { code: '13', name: 'Nagaland' },
+  { code: '21', name: 'Odisha' },
+  { code: '34', name: 'Puducherry' },
+  { code: '03', name: 'Punjab' },
+  { code: '08', name: 'Rajasthan' },
+  { code: '11', name: 'Sikkim' },
   { code: '33', name: 'Tamil Nadu' },
   { code: '36', name: 'Telangana' },
+  { code: '16', name: 'Tripura' },
+  { code: '09', name: 'Uttar Pradesh' },
+  { code: '05', name: 'Uttarakhand' },
+  { code: '19', name: 'West Bengal' },
 ];
 
 interface ShopForm {
@@ -76,8 +107,51 @@ export default function SettingsPage() {
 
   const [branches, setBranches] = useState<Branch[]>([]);
   const [sequences, setSequences] = useState<NumberSequence[]>([]);
+  const [seqEdits, setSeqEdits] = useState<
+    Record<string, { prefix: string; nextNumber: number | string }>
+  >({});
+  const [savingSeqKey, setSavingSeqKey] = useState<string | null>(null);
   const branchesPagination = usePagination(branches, 10);
-  const sequencesPagination = usePagination(sequences, 10);
+
+  const displaySequences: Array<
+    Omit<NumberSequence, 'id' | 'updatedAt'> & { id?: string; updatedAt?: Date }
+  > = React.useMemo(() => {
+    const list: Array<
+      Omit<NumberSequence, 'id' | 'updatedAt'> & { id?: string; updatedAt?: Date }
+    > = [...sequences];
+
+    for (const branch of branches) {
+      for (const series of ['gst_invoice', 'rough_estimate'] as const) {
+        const exists = list.some((s) => s.branchId === branch.id && s.series === series);
+        if (!exists) {
+          list.push({
+            branchId: branch.id,
+            series,
+            prefix:
+              series === 'gst_invoice'
+                ? branch.invoicePrefix ?? ''
+                : branch.estimatePrefix ?? '',
+            lastNumber: 0,
+          });
+        }
+      }
+    }
+
+    const orderRank: Record<string, number> = {
+      gst_invoice: 1,
+      rough_estimate: 2,
+      order: 3,
+      kitty_token: 4,
+      girvi: 5,
+      payment: 6,
+    };
+    return list.sort((a, b) => {
+      if (a.branchId !== b.branchId) return a.branchId.localeCompare(b.branchId);
+      return (orderRank[a.series] || 99) - (orderRank[b.series] || 99);
+    });
+  }, [branches, sequences]);
+
+  const sequencesPagination = usePagination(displaySequences, 10);
 
   const [activeTab, setActiveTab] = useState<'branches' | 'shop' | 'tax' | 'numbering'>('branches');
   const [showBranchModal, setShowBranchModal] = useState(false);
@@ -87,6 +161,7 @@ export default function SettingsPage() {
     register: branchRegister,
     handleSubmit: branchHandleSubmit,
     reset: branchReset,
+    setValue: branchSetValue,
     formState: { errors: branchErrors },
   } = useForm<Partial<Branch>>({
     defaultValues: {
@@ -118,6 +193,27 @@ export default function SettingsPage() {
       ]);
       setBranches(branchData);
       setSequences(seqData);
+      const nextDrafts: Record<string, { prefix: string; nextNumber: number | string }> = {};
+      for (const branch of branchData) {
+        for (const series of ['gst_invoice', 'rough_estimate'] as const) {
+          const matched = seqData.find((s) => s.branchId === branch.id && s.series === series);
+          nextDrafts[`${branch.id}:${series}`] = {
+            prefix: matched
+              ? matched.prefix ?? ''
+              : series === 'gst_invoice'
+              ? branch.invoicePrefix ?? ''
+              : branch.estimatePrefix ?? '',
+            nextNumber: (Number(matched?.lastNumber) || 0) + 1,
+          };
+        }
+      }
+      for (const s of seqData) {
+        nextDrafts[`${s.branchId}:${s.series}`] = {
+          prefix: s.prefix ?? '',
+          nextNumber: (Number(s.lastNumber) || 0) + 1,
+        };
+      }
+      setSeqEdits(nextDrafts);
       if (shopDoc) shopReset(shopDoc);
       if (taxDoc) taxReset(taxDoc);
     } catch {
@@ -171,9 +267,37 @@ export default function SettingsPage() {
       const now = new Date();
       if (editingBranch) {
         await updateDocument('branches', editingBranch.id, { ...data, updatedAt: now });
+        const invPref = (data.invoicePrefix || '').trim();
+        const estPref = (data.estimatePrefix || '').trim();
+        const invSeq = sequences.find(
+          (s) => s.branchId === editingBranch.id && s.series === 'gst_invoice'
+        );
+        const estSeq = sequences.find(
+          (s) => s.branchId === editingBranch.id && s.series === 'rough_estimate'
+        );
+        if (invSeq) {
+          await updateDocument('numberSequences', invSeq.id, { prefix: invPref, updatedAt: now });
+        }
+        if (estSeq) {
+          await updateDocument('numberSequences', estSeq.id, { prefix: estPref, updatedAt: now });
+        }
         toast.success('Branch updated!');
       } else {
-        await addDocument('branches', { ...data, createdAt: now, updatedAt: now });
+        const newBranchId = await addDocument('branches', { ...data, createdAt: now, updatedAt: now });
+        await addDocument('numberSequences', {
+          branchId: newBranchId,
+          series: 'gst_invoice',
+          prefix: (data.invoicePrefix || '').trim(),
+          lastNumber: 0,
+          updatedAt: now,
+        });
+        await addDocument('numberSequences', {
+          branchId: newBranchId,
+          series: 'rough_estimate',
+          prefix: (data.estimatePrefix || '').trim(),
+          lastNumber: 0,
+          updatedAt: now,
+        });
         toast.success('Branch created!');
       }
       setShowBranchModal(false);
@@ -217,6 +341,76 @@ export default function SettingsPage() {
       toast.error('Failed to delete branch');
     } finally {
       setDeletingBranchId(null);
+    }
+  };
+
+  const handleSaveSequence = async (seq: {
+    id?: string;
+    branchId: string;
+    series: NumberSequence['series'];
+    prefix: string;
+    lastNumber: number;
+  }) => {
+    const key = `${seq.branchId}:${seq.series}`;
+    if (savingSeqKey) return;
+    const draft = seqEdits[key] || {
+      prefix: seq.prefix ?? '',
+      nextNumber: (Number(seq.lastNumber) || 0) + 1,
+    };
+    const cleanPrefix = (draft.prefix || '').trim();
+    const nextNum = Math.floor(Number(draft.nextNumber) || 0);
+    if (nextNum < 1) {
+      toast.error('Next number must be at least 1');
+      return;
+    }
+    const newLastNumber = nextNum - 1;
+    const branchName = branches.find((b) => b.id === seq.branchId)?.name || seq.branchId;
+    const preview = formatSequentialBillNumber(cleanPrefix, nextNum);
+
+    const ok = await confirm({
+      title: 'Confirm Update Numbering Series',
+      message: `Set "${seq.series}" for ${branchName} to continue from "${preview}" (Prefix: ${cleanPrefix || 'None'}, Next #: ${nextNum})?`,
+      confirmLabel: 'Save Numbering',
+    });
+    if (!ok) return;
+
+    setSavingSeqKey(key);
+    try {
+      const now = new Date();
+      if (seq.id) {
+        await updateDocument('numberSequences', seq.id, {
+          prefix: cleanPrefix,
+          lastNumber: newLastNumber,
+          updatedAt: now,
+        });
+      } else {
+        await addDocument('numberSequences', {
+          branchId: seq.branchId,
+          series: seq.series,
+          prefix: cleanPrefix,
+          lastNumber: newLastNumber,
+          updatedAt: now,
+        });
+      }
+
+      if (seq.series === 'gst_invoice') {
+        await updateDocument('branches', seq.branchId, {
+          invoicePrefix: cleanPrefix,
+          updatedAt: now,
+        });
+      } else if (seq.series === 'rough_estimate') {
+        await updateDocument('branches', seq.branchId, {
+          estimatePrefix: cleanPrefix,
+          updatedAt: now,
+        });
+      }
+
+      toast.success(`Updated! Next bill number: ${preview}`);
+      await loadSettingsData();
+    } catch {
+      toast.error('Failed to save numbering series');
+    } finally {
+      setSavingSeqKey(null);
     }
   };
 
@@ -443,11 +637,27 @@ export default function SettingsPage() {
                       </div>
                       <div className="sm:col-span-2">
                         <label className="label">Invoice Footer</label>
-                        <textarea {...shopRegister('invoiceFooter')} className="input" rows={2} />
+                        <textarea
+                          {...shopRegister('invoiceFooter')}
+                          className="input"
+                          rows={2}
+                          placeholder="e.g., Thank you for shopping with us! Visit again."
+                        />
+                        <p className="text-xs text-[var(--color-charcoal-light)] mt-1">
+                          Shown at the bottom of both GST Invoices and Rough Bills.
+                        </p>
                       </div>
                       <div className="sm:col-span-2">
                         <label className="label">Terms & Conditions</label>
-                        <textarea {...shopRegister('terms')} className="input" rows={3} />
+                        <textarea
+                          {...shopRegister('terms')}
+                          className="input"
+                          rows={3}
+                          placeholder="e.g., 1. Goods once sold will not be taken back.&#10;2. Subject to local jurisdiction."
+                        />
+                        <p className="text-xs text-[var(--color-charcoal-light)] mt-1">
+                          Shown on both GST Tax Invoices and Rough Bills (preview &amp; PDF).
+                        </p>
                       </div>
                     </div>
                     <div className="flex justify-end">
@@ -529,22 +739,30 @@ export default function SettingsPage() {
                 )}
 
                 {activeTab === 'numbering' && (
-                  <div className="p-6 space-y-4 max-w-3xl">
-                    <h2 className="text-lg font-semibold text-[var(--color-charcoal)]">
-                      Document Numbering Series
-                    </h2>
+                  <div className="p-6 space-y-4">
+                    <div>
+                      <h2 className="text-lg font-semibold text-[var(--color-charcoal)]">
+                        Document Numbering Series
+                      </h2>
+                      <p className="text-xs text-[var(--color-charcoal-light)] mt-1">
+                        Set an optional prefix and the <strong>Next Number</strong> to continue billing from. Format: <code>PREFIX-NUMBER</code> when prefix is provided, or <code>NUMBER</code> only when prefix is blank.
+                      </p>
+                    </div>
                     <div className="table-container">
                       <table className="table">
                         <thead>
                           <tr>
                             <th>Branch</th>
                             <th>Series</th>
-                            <th>Prefix</th>
-                            <th className="text-right">Last Number</th>
+                            <th>Prefix (Optional)</th>
+                            <th>Continue From (Next #)</th>
+                            <th>Next Bill Preview</th>
+                            <th className="text-right">Action</th>
                           </tr>
                         </thead>
                         <tbody>
                           {sequencesPagination.paginatedItems.map((seq) => {
+                            const key = `${seq.branchId}:${seq.series}`;
                             const iconMap: Record<string, React.ComponentType<{ className?: string }>> = {
                               gst_invoice: FileText,
                               rough_estimate: FileText,
@@ -553,18 +771,89 @@ export default function SettingsPage() {
                               girvi: Gavel,
                               payment: CreditCard,
                             };
+                            const seriesLabelMap: Record<string, string> = {
+                              gst_invoice: 'GST Invoice',
+                              rough_estimate: 'Rough Estimate',
+                              order: 'Custom Order',
+                              kitty_token: 'Kitty Token',
+                              girvi: 'Girvi Record',
+                              payment: 'Payment Receipt',
+                            };
                             const Icon = iconMap[seq.series] || FileText;
+                            const draft = seqEdits[key] || {
+                              prefix: seq.prefix ?? '',
+                              nextNumber: (Number(seq.lastNumber) || 0) + 1,
+                            };
+                            const previewNum = Math.max(
+                              1,
+                              Math.floor(Number(draft.nextNumber) || 1)
+                            );
+                            const preview = formatSequentialBillNumber(draft.prefix, previewNum);
+
                             return (
-                              <tr key={seq.id}>
-                                <td>{branches.find((b) => b.id === seq.branchId)?.name || seq.branchId}</td>
+                              <tr key={seq.id || key}>
+                                <td className="font-medium">
+                                  {branches.find((b) => b.id === seq.branchId)?.name || seq.branchId}
+                                </td>
                                 <td>
                                   <div className="flex items-center gap-2 font-medium">
                                     <Icon className="w-4 h-4 text-[var(--color-primary)] shrink-0" />
-                                    <span>{seq.series}</span>
+                                    <span>{seriesLabelMap[seq.series] || seq.series}</span>
                                   </div>
                                 </td>
-                                <td className="font-mono">{seq.prefix}</td>
-                                <td className="text-right font-mono font-semibold">{seq.lastNumber}</td>
+                                <td>
+                                  <input
+                                    type="text"
+                                    value={draft.prefix}
+                                    onChange={(e) =>
+                                      setSeqEdits((prev) => ({
+                                        ...prev,
+                                        [key]: { ...draft, prefix: e.target.value },
+                                      }))
+                                    }
+                                    placeholder="None (Number only)"
+                                    className="input font-mono text-sm w-40 !py-1.5"
+                                  />
+                                </td>
+                                <td>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    step={1}
+                                    value={draft.nextNumber}
+                                    onChange={(e) =>
+                                      setSeqEdits((prev) => ({
+                                        ...prev,
+                                        [key]: {
+                                          ...draft,
+                                          nextNumber:
+                                            e.target.value === ''
+                                              ? ''
+                                              : Math.max(0, parseInt(e.target.value, 10) || 0),
+                                        },
+                                      }))
+                                    }
+                                    className="input font-mono text-sm text-right w-28 !py-1.5"
+                                  />
+                                </td>
+                                <td>
+                                  <span className="badge badge-primary font-mono">{preview}</span>
+                                </td>
+                                <td className="text-right">
+                                  <button
+                                    type="button"
+                                    disabled={savingSeqKey === key}
+                                    onClick={() => handleSaveSequence(seq)}
+                                    className="btn-primary text-xs py-1.5 px-3"
+                                  >
+                                    {savingSeqKey === key ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <Save className="w-3.5 h-3.5" />
+                                    )}
+                                    Save
+                                  </button>
+                                </td>
                               </tr>
                             );
                           })}
@@ -625,7 +914,18 @@ export default function SettingsPage() {
                     </div>
                     <div>
                       <label className="label">State *</label>
-                      <select {...branchRegister('state', { required: true })} className="input">
+                      <select
+                        {...branchRegister('state', {
+                          required: true,
+                          onChange: (e) => {
+                            const matched = STATES.find((s) => s.name === e.target.value);
+                            if (matched) {
+                              branchSetValue('stateCode', matched.code, { shouldValidate: true });
+                            }
+                          },
+                        })}
+                        className="input"
+                      >
                         {STATES.map((s) => (
                           <option key={s.code} value={s.name}>
                             {s.name}
@@ -654,12 +954,12 @@ export default function SettingsPage() {
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label className="label">Invoice Prefix</label>
-                      <input {...branchRegister('invoicePrefix')} className="input font-mono" />
+                      <label className="label">Invoice Prefix (Optional)</label>
+                      <input {...branchRegister('invoicePrefix')} className="input font-mono" placeholder="Leave blank for number only" />
                     </div>
                     <div>
-                      <label className="label">Estimate Prefix</label>
-                      <input {...branchRegister('estimatePrefix')} className="input font-mono" />
+                      <label className="label">Estimate Prefix (Optional)</label>
+                      <input {...branchRegister('estimatePrefix')} className="input font-mono" placeholder="Leave blank for number only" />
                     </div>
                   </div>
                   <label className="flex items-center gap-2">

@@ -122,6 +122,7 @@ export default function OrdersPage() {
       items: [],
       agreedRate: 0,
       makingCharges: 0,
+      makingType: 'fixed',
       estimatedAmount: 0,
       advancePaid: 0,
       additionalPayments: 0,
@@ -132,6 +133,67 @@ export default function OrdersPage() {
       customerInstructions: '',
       designApproval: false,
     },
+  });
+
+  const calculateOrderPricing = (params: {
+    items?: Array<{ estimatedWeight?: number }>;
+    agreedRate?: number;
+    makingCharges?: number;
+    makingType?: 'fixed' | 'per_gram' | 'percentage';
+    advancePaid?: number;
+    additionalPayments?: number;
+  }) => {
+    const totalWeight = (params.items || []).reduce(
+      (s, it) => s + Math.max(0, Number(it?.estimatedWeight) || 0),
+      0
+    );
+    const rate = Math.max(0, Number(params.agreedRate) || 0);
+    const metalValue = totalWeight * rate;
+    const rawMaking = Math.max(0, Number(params.makingCharges) || 0);
+    const makingType: 'fixed' | 'per_gram' | 'percentage' =
+      params.makingType === 'per_gram' || params.makingType === 'percentage'
+        ? params.makingType
+        : 'fixed';
+
+    let makingAmount = rawMaking;
+    if (makingType === 'percentage') {
+      makingAmount = (metalValue * rawMaking) / 100;
+    } else if (makingType === 'per_gram') {
+      makingAmount = totalWeight * rawMaking;
+    }
+
+    const estimatedAmount = Math.round(metalValue + makingAmount);
+    const totalPaid =
+      Math.max(0, Number(params.advancePaid) || 0) +
+      Math.max(0, Number(params.additionalPayments) || 0);
+    const balanceAmount = Math.max(0, estimatedAmount - totalPaid);
+
+    return {
+      totalWeight,
+      metalValue,
+      makingType,
+      rawMaking,
+      makingAmount,
+      estimatedAmount,
+      totalPaid,
+      balanceAmount,
+    };
+  };
+
+  const watchedOrderItems = orderWatch('items');
+  const watchedAgreedRate = orderWatch('agreedRate');
+  const watchedMakingCharges = orderWatch('makingCharges');
+  const watchedMakingType = orderWatch('makingType');
+  const watchedAdvancePaid = orderWatch('advancePaid');
+  const watchedAdditionalPayments = orderWatch('additionalPayments');
+
+  const liveOrderPricing = calculateOrderPricing({
+    items: Array.isArray(watchedOrderItems) ? watchedOrderItems : [],
+    agreedRate: watchedAgreedRate,
+    makingCharges: watchedMakingCharges,
+    makingType: watchedMakingType,
+    advancePaid: watchedAdvancePaid,
+    additionalPayments: watchedAdditionalPayments,
   });
 
   const handleNewOrder = () => {
@@ -151,6 +213,7 @@ export default function OrdersPage() {
       }],
       agreedRate: 0,
       makingCharges: 0,
+      makingType: 'fixed',
       estimatedAmount: 0,
       advancePaid: 0,
       additionalPayments: 0,
@@ -168,6 +231,7 @@ export default function OrdersPage() {
     setEditingOrder(order);
     orderReset({
       ...order,
+      makingType: order.makingType || 'fixed',
       bookingDate: new Date(order.bookingDate).toISOString().split('T')[0],
       expectedDeliveryDate: new Date(order.expectedDeliveryDate).toISOString().split('T')[0],
     });
@@ -176,32 +240,43 @@ export default function OrdersPage() {
 
   const onOrderSubmit = async (data: any) => {
     if (saving) return;
+    const items = Array.isArray(data.items) && data.items.length > 0 ? data.items : [{
+      id: `oi_${Date.now()}`,
+      name: 'Custom Jewellery Order',
+      category: 'Necklace',
+      purity: '22K',
+      estimatedWeight: 10,
+      images: [],
+      designNotes: data.customerInstructions || '',
+    }];
+    const agreedRate = Math.max(0, Number(data.agreedRate || 0));
+    const makingCharges = Math.max(0, Number(data.makingCharges || 0));
+    const makingType: 'fixed' | 'per_gram' | 'percentage' =
+      data.makingType === 'per_gram' || data.makingType === 'percentage' ? data.makingType : 'fixed';
+    const advancePaid = Math.max(0, Number(data.advancePaid || 0));
+    const additionalPayments = Math.max(0, Number(data.additionalPayments || 0));
+    const pricing = calculateOrderPricing({
+      items,
+      agreedRate,
+      makingCharges,
+      makingType,
+      advancePaid,
+      additionalPayments,
+    });
+
     const custName = customers.find((c) => c.id === data.customerId)?.name || 'customer';
     const ok = await confirm({
       title: editingOrder ? 'Confirm Update Order' : 'Confirm Create Order',
-      message: `${editingOrder ? 'Update' : 'Create'} custom order for ${custName} (Est. ${formatCurrency(Number(data.estimatedAmount) || 0)})?`,
+      message: `${editingOrder ? 'Update' : 'Create'} custom order for ${custName} (Est. ${formatCurrency(pricing.estimatedAmount)})?`,
       confirmLabel: editingOrder ? 'Update Order' : 'Create Order',
     });
     if (!ok) return;
     setSaving(true);
     try {
       const now = new Date();
-      const agreedRate = Number(data.agreedRate || 0);
-      const makingCharges = Number(data.makingCharges || 0);
-      const advancePaid = Number(data.advancePaid || 0);
-      const additionalPayments = Number(data.additionalPayments || 0);
-      const items = Array.isArray(data.items) && data.items.length > 0 ? data.items : [{
-        id: `oi_${Date.now()}`,
-        name: 'Custom Jewellery Order',
-        category: 'Necklace',
-        purity: '22K',
-        estimatedWeight: 10,
-        images: [],
-        designNotes: data.customerInstructions || '',
-      }];
-      const totalWt = items.reduce((s: number, it: { estimatedWeight?: number }) => s + Number(it.estimatedWeight || 0), 0);
-      const estimatedAmount = Number(data.estimatedAmount) || Math.round(totalWt * agreedRate + makingCharges);
-      const balanceAmount = Math.max(0, estimatedAmount - advancePaid - additionalPayments);
+      const makingAmount = Math.round(pricing.makingAmount);
+      const estimatedAmount = pricing.estimatedAmount;
+      const balanceAmount = pricing.balanceAmount;
 
       const payload = {
         customerId: data.customerId,
@@ -211,6 +286,8 @@ export default function OrdersPage() {
         items,
         agreedRate,
         makingCharges,
+        makingType,
+        makingAmount,
         estimatedAmount,
         advancePaid,
         additionalPayments,
@@ -876,7 +953,27 @@ export default function OrdersPage() {
                 </div>
                 <div className="card p-4">
                   <p className="text-sm text-[var(--color-charcoal-light)]">Making Charges</p>
-                  <p className="text-xl font-bold text-[var(--color-charcoal)]">{formatCurrency(selectedOrder.makingCharges)}</p>
+                  {(() => {
+                    const orderPricing = calculateOrderPricing({
+                      items: selectedOrder.items,
+                      agreedRate: selectedOrder.agreedRate,
+                      makingCharges: selectedOrder.makingCharges,
+                      makingType: selectedOrder.makingType,
+                    });
+                    const displayMaking = selectedOrder.makingAmount ?? orderPricing.makingAmount;
+                    return (
+                      <>
+                        <p className="text-xl font-bold text-[var(--color-charcoal)]">{formatCurrency(displayMaking)}</p>
+                        <p className="text-xs text-[var(--color-charcoal-light)] mt-0.5">
+                          {selectedOrder.makingType === 'percentage'
+                            ? `${selectedOrder.makingCharges || 0}% of metal value`
+                            : selectedOrder.makingType === 'per_gram'
+                            ? `${formatCurrency(selectedOrder.makingCharges || 0)}/g × ${formatWeight(orderPricing.totalWeight)}`
+                            : 'Fixed'}
+                        </p>
+                      </>
+                    );
+                  })()}
                 </div>
                 <div className="card p-4">
                   <p className="text-sm text-[var(--color-charcoal-light)]">Estimated Amount</p>
@@ -1148,11 +1245,72 @@ export default function OrdersPage() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-sm font-medium text-[var(--color-charcoal)] mb-1">Agreed Rate/g *</label>
-                    <input type="number" step="0.01" {...orderRegister('agreedRate', { required: true })} className="input" />
+                    <input type="number" step="0.01" min={0} {...orderRegister('agreedRate', { required: true })} className="input text-right tabular-nums" />
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-[var(--color-charcoal)] mb-1">Making Charges *</label>
-                    <input type="number" step="0.01" {...orderRegister('makingCharges', { required: true })} className="input" />
+                    <div className="flex gap-2">
+                      <input
+                        type="number"
+                        step="0.01"
+                        min={0}
+                        {...orderRegister('makingCharges', { required: true })}
+                        className="input flex-1 min-w-0 text-right tabular-nums"
+                        placeholder="0.00"
+                      />
+                      <select
+                        {...orderRegister('makingType')}
+                        className="input w-28 shrink-0"
+                      >
+                        <option value="fixed">Fixed</option>
+                        <option value="per_gram">₹/g</option>
+                        <option value="percentage">%</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Live Order Calculation Summary */}
+                <div className="p-3.5 rounded-lg bg-[var(--color-ivory)] border border-[var(--color-border)] space-y-1.5 text-sm">
+                  <div className="flex justify-between text-xs text-[var(--color-charcoal-light)]">
+                    <span>
+                      Metal Value ({formatWeight(liveOrderPricing.totalWeight)} × {formatCurrency(Number(watchedAgreedRate) || 0)}/g)
+                    </span>
+                    <span className="font-medium text-[var(--color-charcoal)] tabular-nums">
+                      {formatCurrency(liveOrderPricing.metalValue)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-xs text-[var(--color-charcoal-light)]">
+                    <span>
+                      Making Charges (
+                      {liveOrderPricing.makingType === 'percentage'
+                        ? `${liveOrderPricing.rawMaking}%`
+                        : liveOrderPricing.makingType === 'per_gram'
+                        ? `${formatCurrency(liveOrderPricing.rawMaking)}/g × ${formatWeight(liveOrderPricing.totalWeight)}`
+                        : 'Fixed'}
+                      )
+                    </span>
+                    <span className="font-medium text-[var(--color-charcoal)] tabular-nums">
+                      +{formatCurrency(liveOrderPricing.makingAmount)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between font-bold text-[var(--color-charcoal)] border-t border-[var(--color-border)] pt-1.5">
+                    <span>Estimated Total</span>
+                    <span className="text-[var(--color-primary)] tabular-nums">
+                      {formatCurrency(liveOrderPricing.estimatedAmount)}
+                    </span>
+                  </div>
+                  {liveOrderPricing.totalPaid > 0 && (
+                    <div className="flex justify-between text-xs text-[var(--color-success)]">
+                      <span>Advance + Additional Payments</span>
+                      <span className="font-medium tabular-nums">-{formatCurrency(liveOrderPricing.totalPaid)}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between text-xs font-semibold">
+                    <span className="text-[var(--color-charcoal-light)]">Estimated Balance</span>
+                    <span className={cn('tabular-nums', liveOrderPricing.balanceAmount > 0 ? 'text-[var(--color-warning)]' : 'text-[var(--color-success)]')}>
+                      {formatCurrency(liveOrderPricing.balanceAmount)}
+                    </span>
                   </div>
                 </div>
 

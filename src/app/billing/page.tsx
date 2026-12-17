@@ -10,6 +10,7 @@ import {
   Plus,
   Minus,
   Trash2,
+  Edit,
   Search,
   UserPlus,
   Save,
@@ -22,6 +23,7 @@ import {
   Eye,
   RotateCcw,
   AlertCircle,
+  AlertTriangle,
   CheckCircle,
   X,
   Loader2,
@@ -31,11 +33,12 @@ import {
 } from 'lucide-react';
 import { formatCurrency, formatDate, formatNumber, formatWeight, numberToWords } from '@/utils/format';
 import { BillPdfPayload, exportToExcel, getBillPDFBase64, getBillPDFBlob } from '@/utils/export';
+import { formatSequentialBillNumber } from '@/lib/billing-helpers';
 import { toast } from 'react-hot-toast';
 import { cn } from '@/utils/cn';
 import { useAuth } from '@/context/AuthContext';
 import { useConfirm } from '@/context/ConfirmContext';
-import { addDocument, fetchCollection, updateDocument } from '@/lib/firestore-helpers';
+import { addDocument, fetchCollection, fetchDoc, updateDocument } from '@/lib/firestore-helpers';
 import { Customer, GoldRate, NumberSequence, Product } from '@/types';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
 
@@ -108,11 +111,14 @@ interface SavedBillRecord {
   customerId: string;
   customerName: string;
   customerMobile: string;
+  customerAddress?: string;
   items?: BillItemFormData[];
   subtotal: number;
   hallmarkCharges?: number;
   cadCharges?: number;
   totalDiscount: number;
+  billDiscount?: number;
+  billDiscountType?: 'fixed' | 'percentage';
   taxableValue: number;
   cgst: number;
   sgst: number;
@@ -121,9 +127,13 @@ interface SavedBillRecord {
   totalAmount: number;
   paidAmount: number;
   balanceDue: number;
+  payments?: PaymentFormData[];
   previousUdhari?: number;
+  puraniUdhariPaid?: number;
   status: string;
   notes?: string;
+  terms?: string;
+  invoiceFooter?: string;
   driveFileId?: string;
   driveFileName?: string;
   createdAt: Date;
@@ -195,11 +205,14 @@ export default function BillingPage() {
   const [sequences, setSequences] = useState<NumberSequence[]>([]);
   const [billsList, setBillsList] = useState<SavedBillRecord[]>([]);
   const [ledgerEntries, setLedgerEntries] = useState<BillingLedgerRecord[]>([]);
+  const [shopTerms, setShopTerms] = useState('');
+  const [shopFooter, setShopFooter] = useState('');
 
   const [activeBillingTab, setActiveBillingTab] = useState<'create' | 'bills'>('create');
   const [billsSearchQuery, setBillsSearchQuery] = useState('');
   const [billsTypeFilter, setBillsTypeFilter] = useState<'all' | 'gst_invoice' | 'rough_estimate'>('all');
   const [viewingBill, setViewingBill] = useState<SavedBillRecord | null>(null);
+  const [editingBill, setEditingBill] = useState<SavedBillRecord | null>(null);
   const [printingBillId, setPrintingBillId] = useState<string | null>(null);
   const [uploadingBillId, setUploadingBillId] = useState<string | null>(null);
   const [downloadingBillId, setDownloadingBillId] = useState<string | null>(null);
@@ -230,12 +243,30 @@ export default function BillingPage() {
     });
   }, []);
 
+  const formatCustomerAddressText = (c?: Customer) => {
+    if (!c) return '';
+    const primary = (c.address || '').trim();
+    const rest = [c.city, c.state, c.pincode].filter(Boolean).join(', ');
+    if (primary && rest && !primary.toLowerCase().includes((c.city || '').toLowerCase())) {
+      return `${primary}, ${rest}`;
+    }
+    return primary || rest;
+  };
+
+  const getSavedBillCustomerAddress = (b: SavedBillRecord) => {
+    const direct = (b.customerAddress || '').trim();
+    if (direct) return direct;
+    const cust = customers.find((c) => c.id === b.customerId);
+    return formatCustomerAddressText(cust);
+  };
+
   const filteredModalCustomers = customers.filter((c) => {
     const q = customerQuery.trim().toLowerCase();
     if (!q) return true;
     return (
       c.name.toLowerCase().includes(q) ||
       c.mobile.toLowerCase().includes(q) ||
+      (c.address && c.address.toLowerCase().includes(q)) ||
       (c.city && c.city.toLowerCase().includes(q)) ||
       (c.state && c.state.toLowerCase().includes(q)) ||
       (c.pan && c.pan.toLowerCase().includes(q)) ||
@@ -252,11 +283,13 @@ export default function BillingPage() {
   const filteredSavedBills = billsList.filter((b) => {
     const matchesType = billsTypeFilter === 'all' || b.type === billsTypeFilter;
     const q = billsSearchQuery.trim().toLowerCase();
+    const addr = getSavedBillCustomerAddress(b).toLowerCase();
     const matchesSearch =
       !q ||
       (b.billNumber || '').toLowerCase().includes(q) ||
       (b.customerName || '').toLowerCase().includes(q) ||
-      (b.customerMobile || '').toLowerCase().includes(q);
+      (b.customerMobile || '').toLowerCase().includes(q) ||
+      addr.includes(q);
     return matchesType && matchesSearch;
   });
 
@@ -270,13 +303,14 @@ export default function BillingPage() {
     async function loadBillingData() {
       setLoading(true);
       try {
-        const [custData, prodData, ratesData, seqData, savedBillsData, ledgerData] = await Promise.all([
+        const [custData, prodData, ratesData, seqData, savedBillsData, ledgerData, shopDoc] = await Promise.all([
           fetchCollection<Customer>('customers'),
           fetchCollection<Product>('products'),
           fetchCollection<GoldRate>('goldRates'),
           fetchCollection<NumberSequence>('numberSequences'),
           fetchCollection<SavedBillRecord>('bills'),
           fetchCollection<BillingLedgerRecord>('customerLedger'),
+          fetchDoc<{ terms?: string; invoiceFooter?: string }>('shops', 'shop_1'),
         ]);
         if (!active) return;
         savedBillsData.sort(
@@ -288,6 +322,8 @@ export default function BillingPage() {
         setSequences(seqData);
         setBillsList(savedBillsData);
         setLedgerEntries(ledgerData);
+        setShopTerms((shopDoc?.terms || '').trim());
+        setShopFooter((shopDoc?.invoiceFooter || '').trim());
       } catch {
         toast.error('Failed to load billing data');
       } finally {
@@ -566,9 +602,10 @@ export default function BillingPage() {
     totalTax = cgst + sgst + igst;
 
     const totalAmount = taxableValue + totalTax;
-    const paidAmount = payments
+    const rawPaidTotal = payments
       .filter((p) => p.method !== 'credit')
       .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+    const paidAmount = Math.min(totalAmount, rawPaidTotal);
     const balanceDue = Math.max(0, totalAmount - paidAmount);
 
     return {
@@ -584,6 +621,7 @@ export default function BillingPage() {
       igst,
       totalTax,
       totalAmount,
+      rawPaidTotal,
       paidAmount,
       balanceDue,
       totalGrossWeight,
@@ -677,21 +715,70 @@ export default function BillingPage() {
       (customerIdVal ? customers.find((c) => c.id === customerIdVal) : undefined) ||
       (cleanMobile ? customers.find((c) => c.mobile.trim() === cleanMobile) : undefined);
 
+    type PuraniUdhariDetailRow = {
+      key: string;
+      ledgerId: string;
+      billNumber: string;
+      date: Date;
+      regarding: string;
+      totalAmount: number;
+      remaining: number;
+    };
+
     if (!matchedCust) {
-      return { customerId: '', total: 0, openItems: [] as Array<{ id: string; billNumber: string; remaining: number; date: Date }> };
+      return {
+        customerId: '',
+        total: 0,
+        openItems: [] as Array<{ id: string; billNumber: string; remaining: number; date: Date }>,
+        detailRows: [] as PuraniUdhariDetailRow[],
+      };
     }
+
+    const formatBillItemsText = (bill?: SavedBillRecord) => {
+      if (!bill?.items || bill.items.length === 0) return '';
+      return bill.items
+        .map((it) => {
+          const mp = [it.metal, it.purity].filter(Boolean).join(' ');
+          const wt = Math.max(0, (Number(it.grossWeight) || 0) - (Number(it.stoneWeight) || 0));
+          return `${it.category || 'Item'}${mp ? ` (${mp}, ${wt.toFixed(3)}g)` : ` (${wt.toFixed(3)}g)`}`;
+        })
+        .join(', ');
+    };
 
     const custEntries = ledgerEntries.filter((l) => l.customerId === matchedCust.id);
     const credits = custEntries
       .filter((e) => e.type === 'credit')
+      .filter((e) => {
+        if (!editingBill) return true;
+        const isStandaloneThisBill =
+          (e.referenceId === editingBill.id ||
+            (editingBill.billNumber && e.billNumber === editingBill.billNumber)) &&
+          (!e.udhariBreakdown || e.udhariBreakdown.length <= 1);
+        return !isStandaloneThisBill;
+      })
       .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
     const debits = custEntries
       .filter((e) => e.type === 'debit')
+      .filter((d) => {
+        if (!editingBill) return true;
+        return !credits.every((c) => c.id !== d.udhariId) || !d.udhariId;
+      })
       .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
 
     const remByCredit = new Map<string, number>();
     for (const c of credits) {
-      remByCredit.set(c.id, Math.max(0, Number(c.amount) || 0));
+      if (editingBill && c.udhariBreakdown && c.udhariBreakdown.length > 1) {
+        const ownSubAmt = c.udhariBreakdown
+          .filter(
+            (sub) =>
+              sub.billId === editingBill.id ||
+              (editingBill.billNumber && sub.billNumber === editingBill.billNumber)
+          )
+          .reduce((s, sub) => s + (Number(sub.amount) || 0), 0);
+        remByCredit.set(c.id, Math.max(0, (Number(c.amount) || 0) - ownSubAmt));
+      } else {
+        remByCredit.set(c.id, Math.max(0, Number(c.amount) || 0));
+      }
     }
 
     const unallocated: number[] = [];
@@ -733,16 +820,108 @@ export default function BillingPage() {
       }))
       .filter((item) => item.remaining > 0);
 
+    const detailRows: PuraniUdhariDetailRow[] = [];
+    for (const c of credits) {
+      const creditRem = Math.round(remByCredit.get(c.id) || 0);
+      if (creditRem <= 0) continue;
+
+      if (c.udhariBreakdown && c.udhariBreakdown.length > 0) {
+        const filteredBreakdown = editingBill
+          ? c.udhariBreakdown.filter(
+              (sub) =>
+                sub.billId !== editingBill.id &&
+                (!editingBill.billNumber || sub.billNumber !== editingBill.billNumber)
+            )
+          : c.udhariBreakdown;
+        const sortedSubs = [...filteredBreakdown].sort(
+          (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
+        );
+        const effectiveCreditTotal = editingBill
+          ? filteredBreakdown.reduce((s, sub) => s + (Number(sub.amount) || 0), 0)
+          : Number(c.amount) || 0;
+        let paidOnCredit = Math.max(0, effectiveCreditTotal - creditRem);
+        const subRows: PuraniUdhariDetailRow[] = [];
+        for (const sub of sortedSubs) {
+          const subTotal = Math.round(Number(sub.amount) || 0);
+          const paidOnSub = Math.min(subTotal, paidOnCredit);
+          paidOnCredit = Math.max(0, paidOnCredit - paidOnSub);
+          const subRem = Math.max(0, subTotal - paidOnSub);
+          if (subRem <= 0) continue;
+          const linkedBill = billsList.find(
+            (b) => b.id === sub.billId || (sub.billNumber && b.billNumber === sub.billNumber)
+          );
+          const regardingText =
+            sub.itemsSummary ||
+            formatBillItemsText(linkedBill) ||
+            sub.notes ||
+            c.description ||
+            'Previous Udhari';
+          subRows.push({
+            key: `${c.id}-${sub.id}`,
+            ledgerId: c.id,
+            billNumber: sub.billNumber || c.billNumber || 'Udhari',
+            date: sub.date || c.date,
+            regarding: regardingText,
+            totalAmount: subTotal,
+            remaining: subRem,
+          });
+        }
+        const subSum = subRows.reduce((s, r) => s + r.remaining, 0);
+        if (subRows.length > 0 && Math.abs(subSum - creditRem) <= 2) {
+          detailRows.push(...subRows);
+          continue;
+        }
+      }
+
+      const linkedBill = billsList.find(
+        (b) => b.id === c.referenceId || (c.billNumber && b.billNumber === c.billNumber)
+      );
+      detailRows.push({
+        key: c.id,
+        ledgerId: c.id,
+        billNumber: c.billNumber || c.description || 'Udhari',
+        date: c.date,
+        regarding:
+          c.itemsSummary ||
+          formatBillItemsText(linkedBill) ||
+          c.description ||
+          c.notes ||
+          'Previous Udhari',
+        totalAmount: Math.round(Number(c.amount) || 0),
+        remaining: creditRem,
+      });
+    }
+
     const total = Math.max(
       0,
-      Math.round(
-        credits.reduce((s, c) => s + (Number(c.amount) || 0), 0) -
-          debits.reduce((s, d) => s + (Number(d.amount) || 0), 0)
-      )
+      openItems.reduce((s, item) => s + item.remaining, 0)
     );
 
-    return { customerId: matchedCust.id, total, openItems };
-  }, [selectedCustomer, customerIdVal, customerMobileVal, customers, ledgerEntries]);
+    return { customerId: matchedCust.id, total, openItems, detailRows };
+  }, [selectedCustomer, customerIdVal, customerMobileVal, customers, ledgerEntries, billsList, editingBill]);
+
+  const billTotalRounded = Math.round(totals.totalAmount);
+  const rawPaidRounded = Math.round(totals.rawPaidTotal);
+  const extraPaidTowardsUdhari =
+    puraniUdhari.total > 0
+      ? Math.min(puraniUdhari.total, Math.max(0, rawPaidRounded - billTotalRounded))
+      : 0;
+  const updatedPuraniUdhari = Math.max(0, puraniUdhari.total - extraPaidTowardsUdhari);
+  const paymentOverLimit = Math.max(0, rawPaidRounded - (billTotalRounded + puraniUdhari.total));
+
+  const puraniUdhariDisplayRows = useMemo(() => {
+    let leftToApply = extraPaidTowardsUdhari;
+    return puraniUdhari.detailRows.map((row) => {
+      const appliedNow = Math.min(row.remaining, Math.max(0, leftToApply));
+      leftToApply = Math.max(0, leftToApply - appliedNow);
+      const updatedRemaining = Math.max(0, row.remaining - appliedNow);
+      return {
+        ...row,
+        appliedNow,
+        updatedRemaining,
+      };
+    });
+  }, [puraniUdhari.detailRows, extraPaidTowardsUdhari]);
 
   const selectCustomerRecord = (customer: Customer) => {
     setSelectedCustomer(customer);
@@ -839,11 +1018,93 @@ export default function BillingPage() {
     }
   };
 
+  const showStockWarningToast = (message: string) => {
+    toast(
+      () => (
+        <div className="flex items-start gap-2.5 text-sm text-orange-900">
+          <AlertTriangle className="w-5 h-5 text-orange-600 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-semibold text-orange-950">Stock Warning</p>
+            <p className="text-xs text-orange-800 mt-0.5">{message}</p>
+          </div>
+        </div>
+      ),
+      {
+        duration: 5000,
+        style: {
+          background: '#fff7ed',
+          border: '1px solid #fb923c',
+          borderLeft: '4px solid #ea580c',
+        },
+      }
+    );
+  };
+
+  const getItemStockWarning = (item: BillItemFormData, index: number): string | null => {
+    const code = (item.productCode || '').trim();
+    const hasDetails = Boolean(
+      code || item.productId || item.category || item.metal || item.purity
+    );
+    if (!hasDetails) return null;
+
+    if (item.productId) {
+      const prod = products.find((p) => p.id === item.productId);
+      if (!prod) return 'Selected product was not found in inventory stock';
+      if (prod.status !== 'available') {
+        return `Product "${prod.code}" is marked "${prod.status}" (not in available stock)`;
+      }
+      const duplicateEarlier = items.some(
+        (other, idx) => idx < index && other?.productId && other.productId === item.productId
+      );
+      if (duplicateEarlier) {
+        return `Product "${prod.code}" is already assigned to another row`;
+      }
+      return null;
+    }
+
+    if (code) {
+      const prod = products.find((p) => p.code.toLowerCase() === code.toLowerCase());
+      if (!prod) return `Product code "${code}" is not in stock`;
+      if (prod.status !== 'available') {
+        return `Product "${prod.code}" is marked "${prod.status}" (not in available stock)`;
+      }
+      return null;
+    }
+
+    if (item.category || item.metal || item.purity) {
+      const hasMatchingAvailable = products.some(
+        (p) =>
+          p.status === 'available' &&
+          (!item.category || p.category.toLowerCase() === item.category.toLowerCase()) &&
+          (!item.metal || p.metal.toLowerCase() === item.metal.toLowerCase()) &&
+          (!item.purity || p.purity.toLowerCase() === item.purity.toLowerCase())
+      );
+      if (!hasMatchingAvailable) {
+        const label = [item.metal, item.purity, item.category].filter(Boolean).join(' ') || 'Item';
+        return `No matching "${label}" item available in stock`;
+      }
+    }
+
+    return null;
+  };
+
+  const outOfStockWarnings = items
+    .map((item, idx) => ({
+      idx,
+      message: getItemStockWarning(item, idx),
+    }))
+    .filter((entry): entry is { idx: number; message: string } => Boolean(entry.message));
+
   // Handle product code search
   const handleProductSearch = (index: number, code: string) => {
     const clean = code.trim();
-    if (!clean) return;
-    const product = products.find((p) => p.code.toLowerCase() === clean.toLowerCase());
+    if (!clean) {
+      setValue(`items.${index}.productId`, '');
+      return;
+    }
+    const product =
+      products.find((p) => p.code.toLowerCase() === clean.toLowerCase() && p.status === 'available') ||
+      products.find((p) => p.code.toLowerCase() === clean.toLowerCase());
     if (product) {
       const matchedCategory = findMatchedOption(CATEGORIES, product.category);
       const matchedMetal = findMatchedOption(METALS, product.metal);
@@ -866,9 +1127,18 @@ export default function BillingPage() {
       setValue(`items.${index}.netWeight`, product.netWeight, { shouldValidate: true });
       setValue(`items.${index}.huid`, product.huid || '');
       setValue(`items.${index}.rate`, activeRate, { shouldValidate: true });
-      toast.success('Product loaded!');
+      if (product.status !== 'available') {
+        showStockWarningToast(
+          `Item #${index + 1}: "${product.code}" is marked "${product.status}" (not available in stock). You can still continue billing.`
+        );
+      } else {
+        toast.success('Product loaded!');
+      }
     } else {
-      toast.error('Product not found in inventory');
+      setValue(`items.${index}.productId`, '');
+      showStockWarningToast(
+        `Item #${index + 1}: Product code "${clean}" is not in stock. You can still continue billing.`
+      );
     }
   };
 
@@ -878,22 +1148,66 @@ export default function BillingPage() {
       return;
     }
     const previewTotals = calculateBillTotals();
+    const previewTotalRounded = Math.round(previewTotals.totalAmount);
+    const previewRawPaidRounded = Math.round(previewTotals.rawPaidTotal);
+    const previewOverLimit = Math.max(
+      0,
+      previewRawPaidRounded - (previewTotalRounded + puraniUdhari.total)
+    );
+    if (previewOverLimit > 0) {
+      toast.error(
+        `Payment exceeds Current Bill + Purani Udhari by ${formatCurrency(previewOverLimit)}. Please adjust payment amount.`
+      );
+      return;
+    }
+    const previewExtraUdhari =
+      puraniUdhari.total > 0
+        ? Math.min(puraniUdhari.total, Math.max(0, previewRawPaidRounded - previewTotalRounded))
+        : 0;
+    const previewUpdatedPurani = Math.max(0, puraniUdhari.total - previewExtraUdhari);
+
     if (previewTotals.balanceDue > 0 && udhariRepaymentType === 'fixed_date' && !udhariFixedDate) {
       toast.error('Please select a fixed due date for remaining Udhari balance');
       return;
     }
+    const stockWarningSummary =
+      outOfStockWarnings.length > 0
+        ? `Stock Warning (${outOfStockWarnings
+            .map((w) => `Item #${w.idx + 1}: ${w.message}`)
+            .join('; ')}). `
+        : '';
+
+    if (editingBill && editingBill.type !== 'rough_estimate') {
+      toast.error('Only Rough Estimates can be edited');
+      return;
+    }
     const ok = await askConfirm({
-      title: `Confirm Finalize ${data.billType === 'gst_invoice' ? 'GST Invoice' : 'Rough Estimate'}`,
+      title: editingBill
+        ? outOfStockWarnings.length > 0
+          ? `Stock Warning — Update Rough Estimate #${editingBill.billNumber}?`
+          : `Confirm Update Rough Estimate #${editingBill.billNumber}`
+        : outOfStockWarnings.length > 0
+        ? `Stock Warning — Finalize ${data.billType === 'gst_invoice' ? 'GST Invoice' : 'Rough Estimate'}?`
+        : `Confirm Finalize ${data.billType === 'gst_invoice' ? 'GST Invoice' : 'Rough Estimate'}`,
+      variant: outOfStockWarnings.length > 0 ? 'warning' : 'primary',
       message:
-        previewTotals.balanceDue > 0
-          ? `Finalize & save this bill for ${data.customerName} (${formatCurrency(previewTotals.totalAmount)})? Remaining ${formatCurrency(Math.round(previewTotals.balanceDue))} will be added to Udhari (${udhariPreview.ratePct}%${udhariRepaymentType === 'fixed_date' ? '' : '/mo'} biyaj, total payable ${formatCurrency(udhariPreview.totalPayable)}).`
-          : `Finalize & save this bill for ${data.customerName} (${formatCurrency(previewTotals.totalAmount)})?`,
-      confirmLabel: 'Finalize & Save Bill',
+        previewExtraUdhari > 0
+          ? `${stockWarningSummary}${editingBill ? 'Update' : 'Finalize & save'} this bill for ${data.customerName} (${formatCurrency(previewTotalRounded)})? Extra ${formatCurrency(previewExtraUdhari)} will be applied to Purani Udhari (Updated Purani Udhari: ${formatCurrency(previewUpdatedPurani)}).`
+          : previewTotals.balanceDue > 0
+          ? `${stockWarningSummary}${editingBill ? 'Update' : 'Finalize & save'} this bill for ${data.customerName} (${formatCurrency(previewTotals.totalAmount)})? Remaining ${formatCurrency(Math.round(previewTotals.balanceDue))} will be added to Udhari (${udhariPreview.ratePct}%${udhariRepaymentType === 'fixed_date' ? '' : '/mo'} biyaj, total payable ${formatCurrency(udhariPreview.totalPayable)}).`
+          : `${stockWarningSummary}${editingBill ? 'Update' : 'Finalize & save'} this bill for ${data.customerName} (${formatCurrency(previewTotals.totalAmount)})?`,
+      confirmLabel: editingBill
+        ? outOfStockWarnings.length > 0
+          ? 'Proceed & Update Bill'
+          : 'Save Changes'
+        : outOfStockWarnings.length > 0
+        ? 'Proceed & Finalize Bill'
+        : 'Finalize & Save Bill',
     });
     if (!ok) return;
     try {
       const now = new Date();
-      const activeBranchId = branchId || branches[0]?.id || 'branch_1';
+      const activeBranchId = editingBill?.branchId || branchId || branches[0]?.id || 'branch_1';
       const activeBranchName = branches.find(b => b.id === activeBranchId)?.name || 'Main Branch';
 
       let customerId = data.customerId || selectedCustomer?.id || '';
@@ -913,24 +1227,61 @@ export default function BillingPage() {
         setCustomers((prev) => [{ id: customerId, ...newCustPayload }, ...prev]);
       }
 
-      const seq = sequences.find(s => s.branchId === activeBranchId && s.series === data.billType);
-      const nextNum = seq
-        ? (seq.lastNumber || 0) + 1
-        : billsList.filter((b) => b.branchId === activeBranchId && b.type === data.billType).length + 1;
-      const prefix = seq?.prefix || (data.billType === 'gst_invoice' ? 'GST' : 'EST');
-      const billNumber = `${prefix}-${activeBranchId.replace('branch_', '00')}-${String(nextNum).padStart(3, '0')}`;
+      const effectiveBillType = editingBill ? 'rough_estimate' : data.billType;
+      let billNumber = editingBill?.billNumber || '';
+      if (!editingBill) {
+        const seq = sequences.find(s => s.branchId === activeBranchId && s.series === effectiveBillType);
+        const branchObj = branches.find((b) => b.id === activeBranchId);
+        const nextNum = seq
+          ? (Number(seq.lastNumber) || 0) + 1
+          : billsList.filter((b) => b.branchId === activeBranchId && b.type === effectiveBillType).length + 1;
+        const rawPrefix = seq
+          ? seq.prefix ?? ''
+          : effectiveBillType === 'gst_invoice'
+          ? branchObj?.invoicePrefix ?? ''
+          : branchObj?.estimatePrefix ?? '';
+        billNumber = formatSequentialBillNumber(rawPrefix, nextNum);
 
-      if (seq) {
-        await updateDocument('numberSequences', seq.id, { lastNumber: nextNum, updatedAt: now });
-        setSequences((prev) => prev.map((s) => (s.id === seq.id ? { ...s, lastNumber: nextNum } : s)));
+        if (seq) {
+          await updateDocument('numberSequences', seq.id, { lastNumber: nextNum, updatedAt: now });
+          setSequences((prev) => prev.map((s) => (s.id === seq.id ? { ...s, lastNumber: nextNum } : s)));
+        } else {
+          const newSeqId = await addDocument('numberSequences', {
+            branchId: activeBranchId,
+            series: effectiveBillType,
+            prefix: rawPrefix.trim(),
+            lastNumber: nextNum,
+            updatedAt: now,
+          });
+          setSequences((prev) => [
+            ...prev,
+            {
+              id: newSeqId,
+              branchId: activeBranchId,
+              series: effectiveBillType,
+              prefix: rawPrefix.trim(),
+              lastNumber: nextNum,
+              updatedAt: now,
+            },
+          ]);
+        }
       }
 
       const billTotals = calculateBillTotals();
-      const paidAmount = data.payments
-        .filter(p => p.method !== 'credit')
-        .reduce((s, p) => s + Number(p.amount), 0);
-      const balanceDue = Math.max(0, Math.round(billTotals.totalAmount - paidAmount));
-      const prevUdhariSnapshot = data.billType === 'rough_estimate' ? puraniUdhari.total : 0;
+      const billTotalFinalRounded = Math.round(billTotals.totalAmount);
+      const rawPaidFinal = data.payments
+        .filter((p) => p.method !== 'credit')
+        .reduce((s, p) => s + (Number(p.amount) || 0), 0);
+      const rawPaidFinalRounded = Math.round(rawPaidFinal);
+      const paidForBill = Math.min(billTotalFinalRounded, rawPaidFinalRounded);
+      const balanceDue = Math.max(0, billTotalFinalRounded - paidForBill);
+      const extraPaidForUdhari =
+        puraniUdhari.total > 0
+          ? Math.min(puraniUdhari.total, Math.max(0, rawPaidFinalRounded - billTotalFinalRounded))
+          : 0;
+      const remainingPuraniAfterExtra = Math.max(0, puraniUdhari.total - extraPaidForUdhari);
+      const prevUdhariSnapshot =
+        effectiveBillType === 'rough_estimate' ? remainingPuraniAfterExtra : 0;
 
       const uploadResult = await uploadBillPdfToArchive(
         buildCurrentBillPdfPayload(billNumber, true),
@@ -938,41 +1289,93 @@ export default function BillingPage() {
         data.customerName
       );
 
-      const billId = await addDocument('bills', {
+      const billDocPayload = {
         billNumber,
-        type: data.billType,
+        type: effectiveBillType,
         branchId: activeBranchId,
         customerId,
         customerName: data.customerName,
         customerMobile: data.customerMobile,
+        customerAddress: data.customerAddress || '',
         items: data.items,
         subtotal: Math.round(billTotals.subtotal),
         hallmarkCharges: Number(billTotals.hallmarkCharges.toFixed(2)),
         cadCharges: Number(billTotals.cadCharges.toFixed(2)),
         totalDiscount: Math.round(billTotals.totalDiscount),
+        billDiscount: Number(data.billDiscount) || 0,
+        billDiscountType: data.billDiscountType,
         taxableValue: Math.round(billTotals.taxableValue),
         cgst: Number(billTotals.cgst.toFixed(2)),
         sgst: Number(billTotals.sgst.toFixed(2)),
         igst: Number(billTotals.igst.toFixed(2)),
         totalTax: Number(billTotals.totalTax.toFixed(2)),
-        totalAmount: Math.round(billTotals.totalAmount),
-        amountInWords: numberToWords(Math.round(billTotals.totalAmount)),
-        paidAmount: Math.round(paidAmount),
+        totalAmount: billTotalFinalRounded,
+        amountInWords: numberToWords(billTotalFinalRounded),
+        paidAmount: paidForBill,
         balanceDue,
+        payments: data.payments,
         ...(prevUdhariSnapshot > 0 ? { previousUdhari: prevUdhariSnapshot } : {}),
+        ...(extraPaidForUdhari > 0 ? { puraniUdhariPaid: extraPaidForUdhari } : {}),
         status: 'finalized',
         notes: data.notes || '',
-        driveFileId: uploadResult.fileId || '',
-        driveFileName: uploadResult.fileName || '',
-        createdAt: now,
+        terms: shopTerms,
+        invoiceFooter: shopFooter,
+        driveFileId: uploadResult.fileId || editingBill?.driveFileId || '',
+        driveFileName: uploadResult.fileName || editingBill?.driveFileName || '',
         updatedAt: now,
-        finalizedAt: now,
-        finalizedBy: user?.uid || '',
-      });
+      };
+
+      let billId = editingBill?.id || '';
+      if (editingBill) {
+        await updateDocument('bills', editingBill.id, billDocPayload);
+      } else {
+        billId = await addDocument('bills', {
+          ...billDocPayload,
+          createdAt: now,
+          finalizedAt: now,
+          finalizedBy: user?.uid || '',
+        });
+      }
+
+      const oldProductIds = new Set<string>(
+        (editingBill?.items || []).map((it) => it.productId || '').filter(Boolean)
+      );
+      const newProductIds = new Set<string>();
+      for (const item of data.items) {
+        if (item.productId) newProductIds.add(item.productId);
+      }
+
+      const restoredProductIds = new Set<string>();
+      if (editingBill) {
+        for (const oldId of oldProductIds) {
+          if (newProductIds.has(oldId)) continue;
+          const oldProd = products.find((p) => p.id === oldId);
+          if (!oldProd || oldProd.status !== 'sold') continue;
+          restoredProductIds.add(oldId);
+          await updateDocument('products', oldId, {
+            status: 'available',
+            updatedAt: now,
+          });
+          await addDocument('stockMovements', {
+            productId: oldId,
+            type: 'return',
+            quantity: 1,
+            weight: Number(oldProd.netWeight) || 0,
+            toBranchId: activeBranchId,
+            status: 'completed',
+            notes: `Restored via edit of Rough Estimate #${billNumber}`,
+            createdAt: now,
+            createdBy: user?.uid || '',
+          });
+        }
+      }
 
       const soldProductIds = new Set<string>();
       for (const item of data.items) {
-        if (!item.productId) continue;
+        if (!item.productId || soldProductIds.has(item.productId)) continue;
+        if (editingBill && oldProductIds.has(item.productId)) continue;
+        const invProd = products.find((p) => p.id === item.productId);
+        if (!invProd || invProd.status !== 'available') continue;
         soldProductIds.add(item.productId);
         await updateDocument('products', item.productId, {
           status: 'sold',
@@ -985,41 +1388,235 @@ export default function BillingPage() {
           weight: Number(item.netWeight) || 0,
           fromBranchId: activeBranchId,
           status: 'completed',
-          notes: `Sold via ${data.billType === 'gst_invoice' ? 'GST Invoice' : 'Rough Estimate'} #${billNumber}`,
+          notes: `Sold via ${effectiveBillType === 'gst_invoice' ? 'GST Invoice' : 'Rough Estimate'} #${billNumber}`,
           createdAt: now,
           createdBy: user?.uid || '',
         });
       }
-      if (soldProductIds.size > 0) {
+      if (soldProductIds.size > 0 || restoredProductIds.size > 0) {
         setProducts((prev) =>
-          prev.map((prod) =>
-            soldProductIds.has(prod.id) ? { ...prod, status: 'sold', updatedAt: now } : prod
-          )
+          prev.map((prod) => {
+            if (soldProductIds.has(prod.id)) return { ...prod, status: 'sold', updatedAt: now };
+            if (restoredProductIds.has(prod.id)) return { ...prod, status: 'available', updatedAt: now };
+            return prod;
+          })
         );
       }
 
+      let remToAllocateBill = editingBill
+        ? Math.max(0, paidForBill - (Number(editingBill.paidAmount) || 0))
+        : paidForBill;
+      let remToAllocateUdhari = extraPaidForUdhari;
+      let lastUdhariPaymentId = '';
+
       for (const p of data.payments) {
         if (p.method === 'credit') continue;
-        await addDocument('payments', {
-          billId,
-          customerId,
-          customerName: data.customerName,
-          type: 'sale',
-          amount: Number(p.amount),
-          method: p.method,
-          reference: p.reference || '',
-          referenceDoc: billNumber,
-          date: now,
-          branchId: activeBranchId,
-          branchName: activeBranchName,
-          receivedBy: user?.displayName || 'Owner',
-          status: 'completed',
-          notes: p.notes || '',
-          createdAt: now,
-        });
+        let rowAmt = Math.max(0, Number(p.amount) || 0);
+        if (rowAmt <= 0) continue;
+
+        const billSlice = Math.min(rowAmt, remToAllocateBill);
+        if (billSlice > 0) {
+          await addDocument('payments', {
+            billId,
+            customerId,
+            customerName: data.customerName,
+            type: 'sale',
+            amount: billSlice,
+            method: p.method,
+            reference: p.reference || '',
+            referenceDoc: billNumber,
+            date: now,
+            branchId: activeBranchId,
+            branchName: activeBranchName,
+            receivedBy: user?.displayName || 'Owner',
+            status: 'completed',
+            notes: editingBill
+              ? p.notes || `Additional payment on edit of #${billNumber}`
+              : p.notes || '',
+            createdAt: now,
+          });
+          remToAllocateBill = Math.max(0, remToAllocateBill - billSlice);
+          rowAmt -= billSlice;
+        }
+
+        const udhariSlice = Math.min(rowAmt, remToAllocateUdhari);
+        if (udhariSlice > 0) {
+          lastUdhariPaymentId = await addDocument('payments', {
+            billId,
+            customerId,
+            customerName: data.customerName,
+            type: 'udhari',
+            amount: udhariSlice,
+            method: p.method,
+            reference: p.reference || '',
+            referenceDoc: `Purani Udhari via ${billNumber}`,
+            date: now,
+            branchId: activeBranchId,
+            branchName: activeBranchName,
+            receivedBy: user?.displayName || 'Owner',
+            status: 'completed',
+            notes: p.notes || `Extra paid toward Purani Udhari during billing #${billNumber}`,
+            createdAt: now,
+          });
+          remToAllocateUdhari = Math.max(0, remToAllocateUdhari - udhariSlice);
+        }
       }
 
-      if (balanceDue > 0) {
+      if (extraPaidForUdhari > 0) {
+        let leftToApplyDebit = extraPaidForUdhari;
+        let runningBalance = puraniUdhari.total;
+        const addedDebits: BillingLedgerRecord[] = [];
+
+        for (const op of puraniUdhari.openItems) {
+          if (leftToApplyDebit <= 0) break;
+          const applyAmt = Math.min(op.remaining, leftToApplyDebit);
+          if (applyAmt <= 0) continue;
+          runningBalance = Math.max(0, runningBalance - applyAmt);
+          leftToApplyDebit = Math.max(0, leftToApplyDebit - applyAmt);
+
+          const debitDesc = `Purani Udhari Payment (${op.billNumber}) via ${billNumber}`;
+          const debitId = await addDocument('customerLedger', {
+            customerId,
+            customerName: data.customerName,
+            customerMobile: data.customerMobile,
+            customerAddress: data.customerAddress || '',
+            branchId: activeBranchId,
+            type: 'debit',
+            description: debitDesc,
+            udhariId: op.id,
+            billNumber: op.billNumber,
+            amount: applyAmt,
+            balance: runningBalance,
+            referenceId: lastUdhariPaymentId || billId,
+            referenceType: 'payment',
+            date: now,
+            status: 'completed',
+            notes: `Extra payment received with bill #${billNumber}`,
+            createdAt: now,
+            createdBy: user?.uid || '',
+          });
+
+          addedDebits.push({
+            id: debitId,
+            customerId,
+            type: 'debit',
+            billNumber: op.billNumber,
+            udhariId: op.id,
+            referenceId: lastUdhariPaymentId || billId,
+            description: debitDesc,
+            amount: applyAmt,
+            balance: runningBalance,
+            date: now,
+            notes: `Extra payment received with bill #${billNumber}`,
+            status: 'completed',
+          });
+        }
+
+        if (addedDebits.length > 0) {
+          setLedgerEntries((prev) => [...addedDebits, ...prev]);
+        }
+      }
+
+      const existingCreditForEditedBill = editingBill
+        ? ledgerEntries.find(
+            (l) =>
+              l.type === 'credit' &&
+              (l.referenceId === editingBill.id ||
+                (editingBill.billNumber && l.billNumber === editingBill.billNumber) ||
+                (l.udhariBreakdown || []).some(
+                  (sub) =>
+                    sub.billId === editingBill.id ||
+                    (editingBill.billNumber && sub.billNumber === editingBill.billNumber)
+                ))
+          )
+        : undefined;
+
+      if (editingBill && existingCreditForEditedBill && balanceDue <= 0) {
+        const isCombined =
+          existingCreditForEditedBill.udhariBreakdown &&
+          existingCreditForEditedBill.udhariBreakdown.length > 1;
+        if (isCombined) {
+          const remainingBreakdown = (existingCreditForEditedBill.udhariBreakdown || []).filter(
+            (sub) =>
+              sub.billId !== editingBill.id &&
+              (!editingBill.billNumber || sub.billNumber !== editingBill.billNumber)
+          );
+          const mergedAmount = remainingBreakdown.reduce((s, b) => s + (Number(b.amount) || 0), 0);
+          const mergedPrincipal = remainingBreakdown.reduce(
+            (s, b) => s + (Number(b.principalAmount ?? b.amount) || 0),
+            0
+          );
+          const mergedInterest = remainingBreakdown.reduce(
+            (s, b) => s + (Number(b.interestAmount) || 0),
+            0
+          );
+          const mergedItemsSummary = remainingBreakdown
+            .map((b) => b.itemsSummary)
+            .filter(Boolean)
+            .join(' | ');
+          const billListLabel = remainingBreakdown.map((b) => b.billNumber).filter(Boolean).join(', ');
+          const mergedDescription =
+            remainingBreakdown.length > 1
+              ? `Combined Udhari (${remainingBreakdown.length} bills: ${billListLabel})`
+              : remainingBreakdown[0]
+              ? `Estimate #${remainingBreakdown[0].billNumber}`
+              : existingCreditForEditedBill.description;
+
+          await updateDocument('customerLedger', existingCreditForEditedBill.id, {
+            description: mergedDescription,
+            itemsSummary: mergedItemsSummary,
+            principalAmount: mergedPrincipal,
+            interestAmount: mergedInterest,
+            amount: mergedAmount,
+            balance: mergedAmount,
+            udhariBreakdown: remainingBreakdown,
+            updatedAt: now,
+          });
+          setLedgerEntries((prev) =>
+            prev.map((l) =>
+              l.id === existingCreditForEditedBill.id
+                ? {
+                    ...l,
+                    description: mergedDescription,
+                    itemsSummary: mergedItemsSummary,
+                    principalAmount: mergedPrincipal,
+                    interestAmount: mergedInterest,
+                    amount: mergedAmount,
+                    balance: mergedAmount,
+                    udhariBreakdown: remainingBreakdown,
+                  }
+                : l
+            )
+          );
+        } else {
+          await updateDocument('customerLedger', existingCreditForEditedBill.id, {
+            principalAmount: 0,
+            interestAmount: 0,
+            amount: 0,
+            balance: 0,
+            status: 'completed',
+            notes: `Cleared on edit of Rough Estimate #${billNumber}`,
+            udhariBreakdown: [],
+            updatedAt: now,
+          });
+          setLedgerEntries((prev) =>
+            prev.map((l) =>
+              l.id === existingCreditForEditedBill.id
+                ? {
+                    ...l,
+                    principalAmount: 0,
+                    interestAmount: 0,
+                    amount: 0,
+                    balance: 0,
+                    status: 'completed',
+                    notes: `Cleared on edit of Rough Estimate #${billNumber}`,
+                    udhariBreakdown: [],
+                  }
+                : l
+            )
+          );
+        }
+      } else if (balanceDue > 0) {
         const schedule = calculateUdhariSchedule(balanceDue, now.getTime());
         const dueDate = schedule.dueDate || new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
         const scheduleSummary =
@@ -1043,10 +1640,10 @@ export default function BillingPage() {
           id: billId,
           billId,
           billNumber,
-          billType: data.billType,
-          date: now,
-          billTotal: Math.round(billTotals.totalAmount),
-          paidAtBilling: Math.round(paidAmount),
+          billType: effectiveBillType,
+          date: editingBill?.createdAt || now,
+          billTotal: billTotalFinalRounded,
+          paidAtBilling: paidForBill,
           principalAmount: balanceDue,
           interestRate: schedule.ratePct,
           interestAmount: schedule.interestAmount,
@@ -1059,132 +1656,62 @@ export default function BillingPage() {
           notes: biyajNote,
         };
 
-        // For Rough Estimates: if customer already has an open Udhari, add this amount into it instead of creating a new entry
-        const existingOpenRef =
-          data.billType === 'rough_estimate' && puraniUdhari.openItems.length > 0
-            ? puraniUdhari.openItems[0]
-            : undefined;
-        const existingOpenCredit = existingOpenRef
-          ? ledgerEntries.find((l) => l.id === existingOpenRef.id)
-          : undefined;
-
-        if (existingOpenCredit) {
-          const existingOrigBill = billsList.find(
-            (b) =>
-              b.id === existingOpenCredit.referenceId ||
-              (existingOpenCredit.billNumber && b.billNumber === existingOpenCredit.billNumber)
-          );
-          const seedBreakdown: BillingUdhariSubEntry[] =
-            existingOpenCredit.udhariBreakdown && existingOpenCredit.udhariBreakdown.length > 0
-              ? existingOpenCredit.udhariBreakdown
-              : [
-                  {
-                    id: existingOpenCredit.referenceId || existingOpenCredit.id,
-                    billId: existingOpenCredit.referenceId || '',
-                    billNumber: existingOpenCredit.billNumber || existingOpenCredit.description || 'Udhari',
-                    billType: existingOrigBill?.type || 'gst_invoice',
-                    date: existingOpenCredit.date || now,
-                    billTotal: Number(existingOrigBill?.totalAmount ?? existingOpenCredit.principalAmount ?? existingOpenCredit.amount) || 0,
-                    paidAtBilling: Number(existingOrigBill?.paidAmount) || 0,
-                    principalAmount: Number(existingOpenCredit.principalAmount ?? existingOpenCredit.amount) || 0,
-                    interestRate: Number(existingOpenCredit.interestRate) || 0,
-                    interestAmount: Number(existingOpenCredit.interestAmount) || 0,
-                    amount: Number(existingOpenCredit.amount) || 0,
-                    repaymentType:
-                      existingOpenCredit.repaymentType === 'monthly_emi' ? 'monthly_emi' : 'fixed_date',
-                    ...(existingOpenCredit.durationMonths ? { durationMonths: existingOpenCredit.durationMonths } : {}),
-                    ...(existingOpenCredit.emiAmount ? { emiAmount: existingOpenCredit.emiAmount } : {}),
-                    dueDate: existingOpenCredit.dueDate || existingOpenCredit.date || now,
-                    itemsSummary: existingOpenCredit.itemsSummary || '',
-                    notes: existingOpenCredit.notes || '',
-                  },
-                ];
-
-          const mergedBreakdown = [...seedBreakdown, newSubEntry];
-          const mergedAmount = (Number(existingOpenCredit.amount) || 0) + schedule.totalPayable;
-          const mergedPrincipal =
-            (Number(existingOpenCredit.principalAmount ?? existingOpenCredit.amount) || 0) + balanceDue;
-          const mergedInterest =
-            (Number(existingOpenCredit.interestAmount) || 0) + schedule.interestAmount;
-          const mergedBalance =
-            (Number(existingOpenCredit.balance ?? existingOpenCredit.amount) || 0) + schedule.totalPayable;
-          const mergedItemsSummary = [existingOpenCredit.itemsSummary, itemsSummary]
-            .filter(Boolean)
-            .join(' | ');
-          const billListLabel = mergedBreakdown.map((b) => b.billNumber).filter(Boolean).join(', ');
-          const mergedDescription = `Combined Udhari (${mergedBreakdown.length} bills: ${billListLabel})`;
-          const mergedNotes = [existingOpenCredit.notes, `+${billNumber}: ${biyajNote}`]
-            .filter(Boolean)
-            .join(' | ');
-
-          await updateDocument('customerLedger', existingOpenCredit.id, {
-            description: mergedDescription,
-            itemsSummary: mergedItemsSummary,
-            principalAmount: mergedPrincipal,
-            interestAmount: mergedInterest,
-            amount: mergedAmount,
-            balance: mergedBalance,
-            dueDate,
-            notes: mergedNotes,
-            udhariBreakdown: mergedBreakdown,
-            updatedAt: now,
-          });
-
-          setLedgerEntries((prev) =>
-            prev.map((l) =>
-              l.id === existingOpenCredit.id
-                ? {
-                    ...l,
-                    description: mergedDescription,
-                    itemsSummary: mergedItemsSummary,
-                    principalAmount: mergedPrincipal,
-                    interestAmount: mergedInterest,
-                    amount: mergedAmount,
-                    balance: mergedBalance,
-                    dueDate,
-                    notes: mergedNotes,
-                    udhariBreakdown: mergedBreakdown,
-                  }
-                : l
-            )
-          );
-        } else {
-          const newLedgerId = await addDocument('customerLedger', {
-            customerId,
-            customerName: data.customerName,
-            customerMobile: data.customerMobile,
-            branchId: activeBranchId,
-            type: 'credit',
-            description: `${data.billType === 'gst_invoice' ? 'GST Bill' : 'Estimate'} #${billNumber}`,
-            itemsSummary,
-            principalAmount: balanceDue,
-            interestRate: schedule.ratePct,
-            interestAmount: schedule.interestAmount,
-            repaymentType: udhariRepaymentType,
-            durationMonths: udhariRepaymentType === 'fixed_date' ? undefined : schedule.monthsCount,
-            emiAmount: schedule.emiAmount || undefined,
-            amount: schedule.totalPayable,
-            balance: schedule.totalPayable,
-            referenceId: billId,
-            referenceType: 'bill',
-            billNumber,
-            date: now,
-            dueDate,
-            finalDueDate: schedule.finalDueDate || dueDate,
-            notes: biyajNote,
-            udhariBreakdown: [newSubEntry],
-            status: 'upcoming',
-            createdAt: now,
-            createdBy: user?.uid || '',
-          });
-          setLedgerEntries((prev) => [
-            {
-              id: newLedgerId,
+        if (editingBill && existingCreditForEditedBill) {
+          const isCombined =
+            existingCreditForEditedBill.udhariBreakdown &&
+            existingCreditForEditedBill.udhariBreakdown.length > 1;
+          if (isCombined) {
+            const updatedBreakdown = (existingCreditForEditedBill.udhariBreakdown || []).map((sub) =>
+              sub.billId === editingBill.id ||
+              (editingBill.billNumber && sub.billNumber === editingBill.billNumber)
+                ? newSubEntry
+                : sub
+            );
+            const mergedAmount = updatedBreakdown.reduce((s, b) => s + (Number(b.amount) || 0), 0);
+            const mergedPrincipal = updatedBreakdown.reduce(
+              (s, b) => s + (Number(b.principalAmount ?? b.amount) || 0),
+              0
+            );
+            const mergedInterest = updatedBreakdown.reduce(
+              (s, b) => s + (Number(b.interestAmount) || 0),
+              0
+            );
+            const mergedItemsSummary = updatedBreakdown
+              .map((b) => b.itemsSummary)
+              .filter(Boolean)
+              .join(' | ');
+            await updateDocument('customerLedger', existingCreditForEditedBill.id, {
+              itemsSummary: mergedItemsSummary,
+              principalAmount: mergedPrincipal,
+              interestAmount: mergedInterest,
+              amount: mergedAmount,
+              balance: mergedAmount,
+              dueDate,
+              udhariBreakdown: updatedBreakdown,
+              updatedAt: now,
+            });
+            setLedgerEntries((prev) =>
+              prev.map((l) =>
+                l.id === existingCreditForEditedBill.id
+                  ? {
+                      ...l,
+                      itemsSummary: mergedItemsSummary,
+                      principalAmount: mergedPrincipal,
+                      interestAmount: mergedInterest,
+                      amount: mergedAmount,
+                      balance: mergedAmount,
+                      dueDate,
+                      udhariBreakdown: updatedBreakdown,
+                    }
+                  : l
+              )
+            );
+          } else {
+            await updateDocument('customerLedger', existingCreditForEditedBill.id, {
               customerId,
-              type: 'credit',
-              billNumber,
-              referenceId: billId,
-              description: `${data.billType === 'gst_invoice' ? 'GST Bill' : 'Estimate'} #${billNumber}`,
+              customerName: data.customerName,
+              customerMobile: data.customerMobile,
+              customerAddress: data.customerAddress || '',
               itemsSummary,
               principalAmount: balanceDue,
               interestRate: schedule.ratePct,
@@ -1194,14 +1721,184 @@ export default function BillingPage() {
               emiAmount: schedule.emiAmount || undefined,
               amount: schedule.totalPayable,
               balance: schedule.totalPayable,
-              date: now,
               dueDate,
+              finalDueDate: schedule.finalDueDate || dueDate,
               notes: biyajNote,
               udhariBreakdown: [newSubEntry],
               status: 'upcoming',
-            },
-            ...prev,
-          ]);
+              updatedAt: now,
+            });
+            setLedgerEntries((prev) =>
+              prev.map((l) =>
+                l.id === existingCreditForEditedBill.id
+                  ? {
+                      ...l,
+                      customerId,
+                      itemsSummary,
+                      principalAmount: balanceDue,
+                      interestRate: schedule.ratePct,
+                      interestAmount: schedule.interestAmount,
+                      repaymentType: udhariRepaymentType,
+                      durationMonths:
+                        udhariRepaymentType === 'fixed_date' ? undefined : schedule.monthsCount,
+                      emiAmount: schedule.emiAmount || undefined,
+                      amount: schedule.totalPayable,
+                      balance: schedule.totalPayable,
+                      dueDate,
+                      notes: biyajNote,
+                      udhariBreakdown: [newSubEntry],
+                      status: 'upcoming',
+                    }
+                  : l
+              )
+            );
+          }
+        } else {
+          // For Rough Estimates: if customer already has an open Udhari, add this amount into it instead of creating a new entry
+          const existingOpenRef =
+            effectiveBillType === 'rough_estimate' && puraniUdhari.openItems.length > 0
+              ? puraniUdhari.openItems[0]
+              : undefined;
+          const existingOpenCredit = existingOpenRef
+            ? ledgerEntries.find((l) => l.id === existingOpenRef.id)
+            : undefined;
+
+          if (existingOpenCredit) {
+            const existingOrigBill = billsList.find(
+              (b) =>
+                b.id === existingOpenCredit.referenceId ||
+                (existingOpenCredit.billNumber && b.billNumber === existingOpenCredit.billNumber)
+            );
+            const seedBreakdown: BillingUdhariSubEntry[] =
+              existingOpenCredit.udhariBreakdown && existingOpenCredit.udhariBreakdown.length > 0
+                ? existingOpenCredit.udhariBreakdown
+                : [
+                    {
+                      id: existingOpenCredit.referenceId || existingOpenCredit.id,
+                      billId: existingOpenCredit.referenceId || '',
+                      billNumber: existingOpenCredit.billNumber || existingOpenCredit.description || 'Udhari',
+                      billType: existingOrigBill?.type || 'gst_invoice',
+                      date: existingOpenCredit.date || now,
+                      billTotal: Number(existingOrigBill?.totalAmount ?? existingOpenCredit.principalAmount ?? existingOpenCredit.amount) || 0,
+                      paidAtBilling: Number(existingOrigBill?.paidAmount) || 0,
+                      principalAmount: Number(existingOpenCredit.principalAmount ?? existingOpenCredit.amount) || 0,
+                      interestRate: Number(existingOpenCredit.interestRate) || 0,
+                      interestAmount: Number(existingOpenCredit.interestAmount) || 0,
+                      amount: Number(existingOpenCredit.amount) || 0,
+                      repaymentType:
+                        existingOpenCredit.repaymentType === 'monthly_emi' ? 'monthly_emi' : 'fixed_date',
+                      ...(existingOpenCredit.durationMonths ? { durationMonths: existingOpenCredit.durationMonths } : {}),
+                      ...(existingOpenCredit.emiAmount ? { emiAmount: existingOpenCredit.emiAmount } : {}),
+                      dueDate: existingOpenCredit.dueDate || existingOpenCredit.date || now,
+                      itemsSummary: existingOpenCredit.itemsSummary || '',
+                      notes: existingOpenCredit.notes || '',
+                    },
+                  ];
+
+            const mergedBreakdown = [...seedBreakdown, newSubEntry];
+            const mergedAmount = (Number(existingOpenCredit.amount) || 0) + schedule.totalPayable;
+            const mergedPrincipal =
+              (Number(existingOpenCredit.principalAmount ?? existingOpenCredit.amount) || 0) + balanceDue;
+            const mergedInterest =
+              (Number(existingOpenCredit.interestAmount) || 0) + schedule.interestAmount;
+            const mergedBalance =
+              (Number(existingOpenCredit.balance ?? existingOpenCredit.amount) || 0) + schedule.totalPayable;
+            const mergedItemsSummary = [existingOpenCredit.itemsSummary, itemsSummary]
+              .filter(Boolean)
+              .join(' | ');
+            const billListLabel = mergedBreakdown.map((b) => b.billNumber).filter(Boolean).join(', ');
+            const mergedDescription = `Combined Udhari (${mergedBreakdown.length} bills: ${billListLabel})`;
+            const mergedNotes = [existingOpenCredit.notes, `+${billNumber}: ${biyajNote}`]
+              .filter(Boolean)
+              .join(' | ');
+
+            await updateDocument('customerLedger', existingOpenCredit.id, {
+              description: mergedDescription,
+              itemsSummary: mergedItemsSummary,
+              principalAmount: mergedPrincipal,
+              interestAmount: mergedInterest,
+              amount: mergedAmount,
+              balance: mergedBalance,
+              dueDate,
+              notes: mergedNotes,
+              udhariBreakdown: mergedBreakdown,
+              updatedAt: now,
+            });
+
+            setLedgerEntries((prev) =>
+              prev.map((l) =>
+                l.id === existingOpenCredit.id
+                  ? {
+                      ...l,
+                      description: mergedDescription,
+                      itemsSummary: mergedItemsSummary,
+                      principalAmount: mergedPrincipal,
+                      interestAmount: mergedInterest,
+                      amount: mergedAmount,
+                      balance: mergedBalance,
+                      dueDate,
+                      notes: mergedNotes,
+                      udhariBreakdown: mergedBreakdown,
+                    }
+                  : l
+              )
+            );
+          } else {
+            const newLedgerId = await addDocument('customerLedger', {
+              customerId,
+              customerName: data.customerName,
+              customerMobile: data.customerMobile,
+              customerAddress: data.customerAddress || '',
+              branchId: activeBranchId,
+              type: 'credit',
+              description: `${effectiveBillType === 'gst_invoice' ? 'GST Bill' : 'Estimate'} #${billNumber}`,
+              itemsSummary,
+              principalAmount: balanceDue,
+              interestRate: schedule.ratePct,
+              interestAmount: schedule.interestAmount,
+              repaymentType: udhariRepaymentType,
+              durationMonths: udhariRepaymentType === 'fixed_date' ? undefined : schedule.monthsCount,
+              emiAmount: schedule.emiAmount || undefined,
+              amount: schedule.totalPayable,
+              balance: schedule.totalPayable,
+              referenceId: billId,
+              referenceType: 'bill',
+              billNumber,
+              date: now,
+              dueDate,
+              finalDueDate: schedule.finalDueDate || dueDate,
+              notes: biyajNote,
+              udhariBreakdown: [newSubEntry],
+              status: 'upcoming',
+              createdAt: now,
+              createdBy: user?.uid || '',
+            });
+            setLedgerEntries((prev) => [
+              {
+                id: newLedgerId,
+                customerId,
+                type: 'credit',
+                billNumber,
+                referenceId: billId,
+                description: `${effectiveBillType === 'gst_invoice' ? 'GST Bill' : 'Estimate'} #${billNumber}`,
+                itemsSummary,
+                principalAmount: balanceDue,
+                interestRate: schedule.ratePct,
+                interestAmount: schedule.interestAmount,
+                repaymentType: udhariRepaymentType,
+                durationMonths: udhariRepaymentType === 'fixed_date' ? undefined : schedule.monthsCount,
+                emiAmount: schedule.emiAmount || undefined,
+                amount: schedule.totalPayable,
+                balance: schedule.totalPayable,
+                date: now,
+                dueDate,
+                notes: biyajNote,
+                udhariBreakdown: [newSubEntry],
+                status: 'upcoming',
+              },
+              ...prev,
+            ]);
+          }
         }
       }
 
@@ -1211,38 +1908,51 @@ export default function BillingPage() {
       const newSavedBill: SavedBillRecord = {
         id: billId,
         billNumber,
-        type: data.billType,
+        type: effectiveBillType,
         branchId: activeBranchId,
         customerId,
         customerName: data.customerName,
         customerMobile: data.customerMobile,
+        customerAddress: data.customerAddress || '',
         items: data.items,
         subtotal: Math.round(billTotals.subtotal),
         hallmarkCharges: Number(billTotals.hallmarkCharges.toFixed(2)),
         cadCharges: Number(billTotals.cadCharges.toFixed(2)),
         totalDiscount: Math.round(billTotals.totalDiscount),
+        billDiscount: Number(data.billDiscount) || 0,
+        billDiscountType: data.billDiscountType,
         taxableValue: Math.round(billTotals.taxableValue),
         cgst: Number(billTotals.cgst.toFixed(2)),
         sgst: Number(billTotals.sgst.toFixed(2)),
         igst: Number(billTotals.igst.toFixed(2)),
         totalTax: Number(billTotals.totalTax.toFixed(2)),
-        totalAmount: Math.round(billTotals.totalAmount),
-        paidAmount: Math.round(paidAmount),
+        totalAmount: billTotalFinalRounded,
+        paidAmount: paidForBill,
         balanceDue,
+        payments: data.payments,
         ...(prevUdhariSnapshot > 0 ? { previousUdhari: prevUdhariSnapshot } : {}),
+        ...(extraPaidForUdhari > 0 ? { puraniUdhariPaid: extraPaidForUdhari } : {}),
         status: 'finalized',
         notes: data.notes || '',
-        driveFileId: uploadResult.fileId || '',
-        driveFileName: uploadResult.fileName || '',
-        createdAt: now,
+        terms: shopTerms,
+        invoiceFooter: shopFooter,
+        driveFileId: uploadResult.fileId || editingBill?.driveFileId || '',
+        driveFileName: uploadResult.fileName || editingBill?.driveFileName || '',
+        createdAt: editingBill?.createdAt || now,
       };
-      setBillsList((prev) => [newSavedBill, ...prev]);
-
-      const billLabel = data.billType === 'gst_invoice' ? 'GST Invoice' : 'Rough Estimate';
-      if (uploadResult.ok) {
-        toast.success(`${billLabel} #${billNumber} finalized & archived!`);
+      if (editingBill) {
+        setBillsList((prev) => prev.map((b) => (b.id === editingBill.id ? newSavedBill : b)));
+        setEditingBill(null);
       } else {
-        toast.success(`${billLabel} #${billNumber} finalized & saved!`);
+        setBillsList((prev) => [newSavedBill, ...prev]);
+      }
+
+      const billLabel = effectiveBillType === 'gst_invoice' ? 'GST Invoice' : 'Rough Estimate';
+      const actionVerb = editingBill ? 'updated' : 'finalized';
+      if (uploadResult.ok) {
+        toast.success(`${billLabel} #${billNumber} ${actionVerb} & archived!`);
+      } else {
+        toast.success(`${billLabel} #${billNumber} ${actionVerb} & saved!`);
         if (uploadResult.error) {
           toast.error(`PDF upload failed: ${uploadResult.error}`);
         }
@@ -1388,12 +2098,16 @@ export default function BillingPage() {
       branchGstin: branch?.gstin || activeBranch?.gstin,
       customerName: saved.customerName || cust?.name || '-',
       customerMobile: saved.customerMobile || cust?.mobile || '-',
-      customerAddress: cust?.address,
+      customerAddress: getSavedBillCustomerAddress(saved) || undefined,
       customerPan: cust?.pan,
       customerGstin: cust?.gstin,
       items: savedItems,
-      payments:
-        saved.paidAmount > 0 ? [{ method: 'PAID', amount: saved.paidAmount }] : [],
+      payments: [
+        ...(saved.paidAmount > 0 ? [{ method: 'PAID', amount: saved.paidAmount }] : []),
+        ...((saved.puraniUdhariPaid || 0) > 0
+          ? [{ method: 'PURANI UDHARI PAID', amount: saved.puraniUdhariPaid || 0 }]
+          : []),
+      ],
       subtotal: saved.subtotal,
       hallmarkCharges: Number(saved.hallmarkCharges) || 0,
       cadCharges: Number(saved.cadCharges) || 0,
@@ -1407,7 +2121,10 @@ export default function BillingPage() {
       paidAmount: saved.paidAmount,
       balanceDue: saved.balanceDue,
       previousUdhari: saved.previousUdhari,
+      puraniUdhariPaid: saved.puraniUdhariPaid,
       notes: saved.notes,
+      terms: (saved.terms || shopTerms || '').trim() || undefined,
+      invoiceFooter: (saved.invoiceFooter || shopFooter || '').trim() || undefined,
     };
   };
 
@@ -1713,9 +2430,12 @@ export default function BillingPage() {
       totalAmount: totals.totalAmount,
       paidAmount: totals.paidAmount,
       balanceDue: totals.balanceDue,
-      previousUdhari: !isGstBill && puraniUdhari.total > 0 ? puraniUdhari.total : undefined,
+      previousUdhari: !isGstBill && updatedPuraniUdhari > 0 ? updatedPuraniUdhari : undefined,
+      puraniUdhariPaid: extraPaidTowardsUdhari > 0 ? extraPaidTowardsUdhari : undefined,
       udhariSummary: udhariSummaryText,
       notes: billNotesVal,
+      terms: shopTerms || undefined,
+      invoiceFooter: shopFooter || undefined,
     };
   };
 
@@ -1750,11 +2470,153 @@ export default function BillingPage() {
       notes: '',
     });
     setSelectedCustomer(null);
+    setEditingBill(null);
     setIsFinalized(false);
     setSavedBillNumber('');
     setUdhariInterestRate(0);
     setUdhariRepaymentType('fixed_date');
     setUdhariMonths(3);
+  };
+
+  const handleStartEditRoughBill = (bill: SavedBillRecord) => {
+    if (bill.type !== 'rough_estimate') {
+      toast.error('Only Rough Bills (Rough Estimates) can be edited');
+      return;
+    }
+
+    const cust =
+      customers.find((c) => c.id === bill.customerId) ||
+      (bill.customerMobile
+        ? customers.find((c) => c.mobile.trim() === bill.customerMobile.trim())
+        : undefined);
+
+    const restoredItems: BillItemFormData[] =
+      bill.items && bill.items.length > 0
+        ? bill.items.map((it) => ({
+            productCode: it.productCode || '',
+            productId: it.productId || '',
+            category: it.category || '',
+            metal: it.metal || '',
+            purity: it.purity || '',
+            grossWeight: Number(it.grossWeight) || 0,
+            stoneWeight: Number(it.stoneWeight) || 0,
+            netWeight: Number(it.netWeight) || 0,
+            rate: Number(it.rate) || 0,
+            makingCharges: Number(it.makingCharges) || 0,
+            makingType: it.makingType || 'fixed',
+            otherCharges: it.otherCharges || [],
+            discount: Number(it.discount) || 0,
+            discountType: it.discountType || 'fixed',
+            huid: it.huid || '',
+            description: it.description || '',
+          }))
+        : [
+            {
+              productCode: '',
+              category: '',
+              metal: '',
+              purity: '',
+              grossWeight: 0,
+              stoneWeight: 0,
+              netWeight: 0,
+              rate: 0,
+              makingCharges: 0,
+              makingType: 'fixed',
+              otherCharges: [],
+              discount: 0,
+              discountType: 'fixed',
+            },
+          ];
+
+    const itemDiscSum = restoredItems.reduce((sum, it) => {
+      const gross = Math.max(0, Number(it.grossWeight) || 0);
+      const stone = Math.max(0, Number(it.stoneWeight) || 0);
+      const net = Math.max(0, gross - stone);
+      const metalVal = net * (Number(it.rate) || 0);
+      const makingAmt =
+        it.makingType === 'percentage'
+          ? (metalVal * (Number(it.makingCharges) || 0)) / 100
+          : it.makingType === 'per_gram'
+          ? net * (Number(it.makingCharges) || 0)
+          : Number(it.makingCharges) || 0;
+      const otherAmt = (it.otherCharges || []).reduce((s, c) => s + (Number(c.amount) || 0), 0);
+      const sub = metalVal + makingAmt + otherAmt;
+      const disc =
+        it.discountType === 'percentage'
+          ? (sub * Math.min(MAX_DISCOUNT_PERCENT, Math.max(0, Number(it.discount) || 0))) / 100
+          : Number(it.discount) || 0;
+      return sum + disc;
+    }, 0);
+
+    const restoredBillDiscount =
+      bill.billDiscount !== undefined
+        ? Number(bill.billDiscount) || 0
+        : Math.max(0, Math.round((Number(bill.totalDiscount) || 0) - itemDiscSum));
+    const restoredBillDiscountType: 'fixed' | 'percentage' =
+      bill.billDiscountType === 'percentage' ? 'percentage' : 'fixed';
+
+    const restoredPayments: PaymentFormData[] =
+      bill.payments && bill.payments.length > 0
+        ? bill.payments.map((p) => ({
+            method: p.method || 'cash',
+            amount: Number(p.amount) || 0,
+            reference: p.reference || '',
+            notes: p.notes || '',
+          }))
+        : (Number(bill.paidAmount) || 0) > 0
+        ? [{ method: 'cash', amount: Number(bill.paidAmount) || 0, reference: '', notes: '' }]
+        : [];
+
+    const matchedCredit = ledgerEntries.find(
+      (l) =>
+        l.type === 'credit' &&
+        (l.referenceId === bill.id ||
+          (bill.billNumber && l.billNumber === bill.billNumber) ||
+          (l.udhariBreakdown || []).some(
+            (sub) => sub.billId === bill.id || (bill.billNumber && sub.billNumber === bill.billNumber)
+          ))
+    );
+    const matchedSub = matchedCredit?.udhariBreakdown?.find(
+      (sub) => sub.billId === bill.id || (bill.billNumber && sub.billNumber === bill.billNumber)
+    );
+
+    setBillType('rough_estimate');
+    setEditingBill(bill);
+    setSelectedCustomer(cust || null);
+    setIsFinalized(false);
+    setSavedBillNumber('');
+    setViewingBill(null);
+    setActiveBillingTab('create');
+
+    reset({
+      billType: 'rough_estimate',
+      customerId: bill.customerId || cust?.id || '',
+      customerName: bill.customerName || cust?.name || '',
+      customerMobile: bill.customerMobile || cust?.mobile || '',
+      customerAddress: getSavedBillCustomerAddress(bill),
+      customerPan: cust?.pan || '',
+      customerGstin: cust?.gstin || '',
+      items: restoredItems,
+      payments: restoredPayments,
+      hallmarkCharges: Number(bill.hallmarkCharges) || 0,
+      cadCharges: Number(bill.cadCharges) || 0,
+      billDiscount: restoredBillDiscount,
+      billDiscountType: restoredBillDiscountType,
+      notes: bill.notes || '',
+    });
+
+    setUdhariInterestRate(Number(matchedSub?.interestRate ?? matchedCredit?.interestRate) || 0);
+    const repType = matchedSub?.repaymentType ?? matchedCredit?.repaymentType;
+    setUdhariRepaymentType(repType === 'monthly_emi' ? 'monthly_emi' : 'fixed_date');
+    setUdhariMonths(Number(matchedSub?.durationMonths ?? matchedCredit?.durationMonths) || 3);
+    const dueVal = matchedSub?.dueDate ?? matchedCredit?.dueDate;
+    if (dueVal) {
+      const d = new Date(dueVal);
+      if (!Number.isNaN(d.getTime())) {
+        setUdhariFixedDate(d.toISOString().split('T')[0]);
+      }
+    }
+    toast.success(`Editing Rough Estimate #${bill.billNumber}`);
   };
 
   return (
@@ -1766,6 +2628,8 @@ export default function BillingPage() {
             <h1 className="text-2xl lg:text-3xl font-heading font-semibold text-[var(--color-charcoal)]">
               {activeBillingTab === 'bills'
                 ? 'All Bills'
+                : editingBill
+                ? `Edit Rough Estimate #${editingBill.billNumber}`
                 : billType === 'gst_invoice'
                 ? 'GST Tax Invoice'
                 : 'Rough Estimate'}
@@ -1773,13 +2637,27 @@ export default function BillingPage() {
             <p className="text-[var(--color-charcoal-light)] mt-1">
               {activeBillingTab === 'bills'
                 ? 'View all finalized bills, customer amounts, and download PDFs'
+                : editingBill
+                ? 'Editing an existing Rough Estimate (GST Invoices cannot be edited)'
                 : billType === 'gst_invoice'
                 ? 'Create official GST tax invoice'
                 : 'Create non-GST rough estimate'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3 self-start sm:self-auto">
-            {activeBillingTab === 'create' && (
+            {activeBillingTab === 'create' && editingBill && (
+              <div className="flex items-center gap-2 bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-lg text-xs font-medium text-amber-900">
+                <span>Editing #{editingBill.billNumber}</span>
+                <button
+                  type="button"
+                  onClick={resetForm}
+                  className="text-[var(--color-error)] hover:underline font-semibold"
+                >
+                  Cancel Edit
+                </button>
+              </div>
+            )}
+            {activeBillingTab === 'create' && !editingBill && (
               <div className="inline-flex flex-wrap items-center gap-2 bg-white p-1.5 rounded-lg border border-[var(--color-border)]">
                 <label
                   className={cn(
@@ -1891,6 +2769,7 @@ export default function BillingPage() {
                         Type: b.type === 'gst_invoice' ? 'GST Invoice' : 'Rough Estimate',
                         'Customer Name': b.customerName,
                         Mobile: b.customerMobile,
+                        Address: getSavedBillCustomerAddress(b),
                         Items: (b.items || []).length,
                         'Hallmark Charges': Number(b.hallmarkCharges) || 0,
                         'CAD Charges': Number(b.cadCharges) || 0,
@@ -1954,6 +2833,11 @@ export default function BillingPage() {
                             <td>
                               <div className="font-medium text-[var(--color-charcoal)]">{b.customerName}</div>
                               <div className="text-xs text-[var(--color-charcoal-light)]">{b.customerMobile}</div>
+                              {getSavedBillCustomerAddress(b) && (
+                                <div className="text-xs text-[var(--color-charcoal-light)] max-w-[220px] break-words">
+                                  {getSavedBillCustomerAddress(b)}
+                                </div>
+                              )}
                             </td>
                             <td>
                               <span className={cn('badge', b.type === 'gst_invoice' ? 'badge-primary' : 'badge-neutral')}>
@@ -1994,6 +2878,16 @@ export default function BillingPage() {
                                 >
                                   <Eye className="w-4 h-4" />
                                 </button>
+                                {b.type === 'rough_estimate' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStartEditRoughBill(b)}
+                                    className="btn-ghost p-1.5 text-[var(--color-primary)]"
+                                    title="Edit Rough Estimate"
+                                  >
+                                    <Edit className="w-4 h-4" />
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   disabled={uploadingBillId === b.id}
@@ -2136,32 +3030,87 @@ export default function BillingPage() {
                 </div>
               )}
             </div>
-            {!isGstBill && puraniUdhari.total > 0 && (
-              <div className="mt-4 p-3.5 rounded-lg bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="space-y-1">
-                  <p className="text-sm font-semibold text-amber-900 flex items-center gap-1.5">
-                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-                    Purani Udhari Exists: {formatCurrency(puraniUdhari.total)}
-                  </p>
-                  {puraniUdhari.openItems.length > 0 && (
-                    <p className="text-xs text-amber-800">
-                      Pending:{' '}
-                      {puraniUdhari.openItems
-                        .slice(0, 3)
-                        .map((item) => `${item.billNumber} (${formatCurrency(item.remaining)})`)
-                        .join(', ')}
-                      {puraniUdhari.openItems.length > 3
-                        ? ` +${puraniUdhari.openItems.length - 3} more`
-                        : ''}
+            {puraniUdhari.total > 0 && (
+              <div className="mt-4 rounded-lg bg-amber-50/90 border border-amber-200 overflow-hidden">
+                <div className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-amber-200/80">
+                  <div className="space-y-0.5">
+                    <p className="text-sm font-semibold text-amber-900 flex items-center gap-1.5">
+                      <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                      Purani Udhari Exists: {formatCurrency(puraniUdhari.total)}
+                      {extraPaidTowardsUdhari > 0 && (
+                        <span className="ml-1 text-xs font-semibold px-2 py-0.5 rounded-full bg-green-100 text-green-800">
+                          -{formatCurrency(extraPaidTowardsUdhari)} Paid → Bal. {formatCurrency(updatedPuraniUdhari)}
+                        </span>
+                      )}
                     </p>
-                  )}
+                    <p className="text-xs text-amber-800">
+                      Paying above the current bill total automatically adjusts Purani Udhari (oldest first).
+                    </p>
+                  </div>
+                  <div className="text-left sm:text-right shrink-0">
+                    <p className="text-xs text-amber-800">Total Payable (With Purani Udhari)</p>
+                    <p className="text-base font-bold text-[var(--color-error)] tabular-nums">
+                      {formatCurrency(Math.max(0, Math.round(totals.balanceDue)) + updatedPuraniUdhari)}
+                    </p>
+                  </div>
                 </div>
-                <div className="text-left sm:text-right shrink-0">
-                  <p className="text-xs text-amber-800">Total Payable (With Purani Udhari)</p>
-                  <p className="text-base font-bold text-[var(--color-error)] tabular-nums">
-                    {formatCurrency(Math.max(0, Math.round(totals.balanceDue)) + puraniUdhari.total)}
-                  </p>
-                </div>
+
+                {puraniUdhariDisplayRows.length > 0 && (
+                  <div className="overflow-x-auto bg-white/80">
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr className="bg-amber-100/70 text-amber-950 border-b border-amber-200">
+                          <th className="text-left px-3 py-2 font-semibold whitespace-nowrap">Date Taken</th>
+                          <th className="text-left px-3 py-2 font-semibold whitespace-nowrap">Bill / Ref #</th>
+                          <th className="text-left px-3 py-2 font-semibold">Regarding (Items / Purpose)</th>
+                          <th className="text-right px-3 py-2 font-semibold whitespace-nowrap">Purani Udhari</th>
+                          {extraPaidTowardsUdhari > 0 && (
+                            <>
+                              <th className="text-right px-3 py-2 font-semibold whitespace-nowrap text-green-800">
+                                Extra Paid Now
+                              </th>
+                              <th className="text-right px-3 py-2 font-semibold whitespace-nowrap">
+                                Updated Bal.
+                              </th>
+                            </>
+                          )}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-amber-100">
+                        {puraniUdhariDisplayRows.map((row) => (
+                          <tr key={row.key} className="hover:bg-amber-50/50">
+                            <td className="px-3 py-2 whitespace-nowrap text-[var(--color-charcoal-light)]">
+                              {formatDate(row.date)}
+                            </td>
+                            <td className="px-3 py-2 whitespace-nowrap font-mono font-semibold text-[var(--color-antique-gold)]">
+                              {row.billNumber}
+                            </td>
+                            <td className="px-3 py-2 text-[var(--color-charcoal)]">{row.regarding}</td>
+                            <td className="px-3 py-2 text-right font-semibold text-amber-900 tabular-nums whitespace-nowrap">
+                              {formatCurrency(row.remaining)}
+                            </td>
+                            {extraPaidTowardsUdhari > 0 && (
+                              <>
+                                <td className="px-3 py-2 text-right font-semibold text-[var(--color-success)] tabular-nums whitespace-nowrap">
+                                  {row.appliedNow > 0 ? `-${formatCurrency(row.appliedNow)}` : '₹0'}
+                                </td>
+                                <td className="px-3 py-2 text-right font-bold tabular-nums whitespace-nowrap">
+                                  {row.updatedRemaining > 0 ? (
+                                    <span className="text-[var(--color-error)]">
+                                      {formatCurrency(row.updatedRemaining)}
+                                    </span>
+                                  ) : (
+                                    <span className="text-[var(--color-success)]">Cleared</span>
+                                  )}
+                                </td>
+                              </>
+                            )}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -2228,7 +3177,12 @@ export default function BillingPage() {
                         <div className="flex gap-1">
                           <input
                             value={watch(`items.${index}.productCode`) || ''}
-                            onChange={(e) => setValue(`items.${index}.productCode`, e.target.value)}
+                            onChange={(e) => {
+                              setValue(`items.${index}.productCode`, e.target.value);
+                              if (!e.target.value.trim()) {
+                                setValue(`items.${index}.productId`, '');
+                              }
+                            }}
                             onBlur={(e) => handleProductSearch(index, e.target.value)}
                             className="input text-sm flex-1 min-w-0"
                             placeholder="GRC-001"
@@ -2445,8 +3399,12 @@ export default function BillingPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {itemFields.map((field, index) => (
-                    <tr key={field.id}>
+                  {itemFields.map((field, index) => {
+                    const rowStockWarning = items[index]
+                      ? getItemStockWarning(items[index], index)
+                      : null;
+                    return (
+                    <tr key={field.id} className={rowStockWarning ? 'bg-orange-50/50' : undefined}>
                       <td className="font-medium text-center">{index + 1}</td>
                       <td>
                         <Controller
@@ -2458,6 +3416,12 @@ export default function BillingPage() {
                               <input
                                 {...field}
                                 value={field.value ?? ''}
+                                onChange={(e) => {
+                                  field.onChange(e.target.value);
+                                  if (!e.target.value.trim()) {
+                                    setValue(`items.${index}.productId`, '');
+                                  }
+                                }}
                                 className="input text-sm flex-1 min-w-[100px] !px-2.5 !py-1.5"
                                 placeholder="GRC-001"
                                 onBlur={(e) => {
@@ -2722,10 +3686,27 @@ export default function BillingPage() {
                         </button>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
+
+            {outOfStockWarnings.length > 0 && (
+              <div className="border-t border-orange-200 bg-orange-50 px-4 py-3 space-y-1.5">
+                {outOfStockWarnings.map((w) => (
+                  <div
+                    key={w.idx}
+                    className="flex items-center gap-2 text-xs sm:text-sm font-medium text-orange-800 border-l-4 border-orange-500 pl-3 py-0.5"
+                  >
+                    <AlertTriangle className="w-4 h-4 text-orange-600 shrink-0" />
+                    <span>
+                      <strong>Item #{w.idx + 1}:</strong> {w.message} (you can still proceed with billing)
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
 
@@ -2767,7 +3748,7 @@ export default function BillingPage() {
                       <strong className="text-[var(--color-charcoal)]">{activeBranch?.name || 'Main Branch'}</strong>
                     </p>
                     {customerAddressVal && (
-                      <p className="text-[var(--color-charcoal-light)] truncate">Address: {customerAddressVal}</p>
+                      <p className="text-[var(--color-charcoal-light)] break-words">Address: {customerAddressVal}</p>
                     )}
                   </div>
                 </div>
@@ -2857,6 +3838,23 @@ export default function BillingPage() {
                     </tbody>
                   </table>
                 </div>
+                {(shopTerms || shopFooter) && (
+                  <div className="px-4 py-3 border-t border-[var(--color-border-light)] bg-[var(--color-ivory)]/40 space-y-1.5 text-xs">
+                    {shopTerms && (
+                      <div>
+                        <p className="font-semibold text-[var(--color-charcoal)]">Terms &amp; Conditions:</p>
+                        <p className="whitespace-pre-line text-[var(--color-charcoal-light)] leading-relaxed">
+                          {shopTerms}
+                        </p>
+                      </div>
+                    )}
+                    {shopFooter && (
+                      <p className="text-[var(--color-primary)] font-medium italic pt-0.5">
+                        {shopFooter}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -3120,7 +4118,7 @@ export default function BillingPage() {
                       {formatCurrency(Math.max(0, totals.balanceDue))}
                     </span>
                   </div>
-                  {!isGstBill && puraniUdhari.total > 0 && (
+                  {puraniUdhari.total > 0 && (
                     <>
                       <div className="flex justify-between text-amber-800 pt-1">
                         <span>Purani Udhari (Prev.)</span>
@@ -3128,10 +4126,26 @@ export default function BillingPage() {
                           +{formatCurrency(puraniUdhari.total)}
                         </span>
                       </div>
+                      {extraPaidTowardsUdhari > 0 && (
+                        <>
+                          <div className="flex justify-between text-[var(--color-success)]">
+                            <span>Extra Paid (Purani Udhari)</span>
+                            <span className="font-semibold tabular-nums">
+                              -{formatCurrency(extraPaidTowardsUdhari)}
+                            </span>
+                          </div>
+                          <div className="flex justify-between text-amber-900">
+                            <span>Updated Purani Udhari</span>
+                            <span className="font-semibold tabular-nums">
+                              {formatCurrency(updatedPuraniUdhari)}
+                            </span>
+                          </div>
+                        </>
+                      )}
                       <div className="flex justify-between font-bold text-[var(--color-error)] border-t border-amber-200 pt-1.5">
                         <span>Kul Baaki (Total Due)</span>
                         <span className="tabular-nums">
-                          {formatCurrency(Math.max(0, Math.round(totals.balanceDue)) + puraniUdhari.total)}
+                          {formatCurrency(Math.max(0, Math.round(totals.balanceDue)) + updatedPuraniUdhari)}
                         </span>
                       </div>
                     </>
@@ -3144,16 +4158,36 @@ export default function BillingPage() {
 
         {/* Payments Section */}
         <div className="card">
-          <div className="card-header flex items-center justify-between">
+          <div className="card-header flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-lg font-semibold text-[var(--color-charcoal)]">Payments</h2>
-            <button
-              type="button"
-              onClick={() => appendPayment({ method: 'cash', amount: 0, reference: '', notes: '' })}
-              className="btn-primary text-sm"
-            >
-              <Plus className="w-4 h-4" />
-              Add Payment
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {puraniUdhari.total > 0 &&
+                billTotalRounded + puraniUdhari.total - rawPaidRounded > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      appendPayment({
+                        method: 'cash',
+                        amount: billTotalRounded + puraniUdhari.total - rawPaidRounded,
+                        reference: '',
+                        notes: 'Bill + Purani Udhari settlement',
+                      })
+                    }
+                    className="btn-secondary text-sm"
+                  >
+                    Pay Bill + Purani Udhari (
+                    {formatCurrency(billTotalRounded + puraniUdhari.total - rawPaidRounded)})
+                  </button>
+                )}
+              <button
+                type="button"
+                onClick={() => appendPayment({ method: 'cash', amount: 0, reference: '', notes: '' })}
+                className="btn-primary text-sm"
+              >
+                <Plus className="w-4 h-4" />
+                Add Payment
+              </button>
+            </div>
           </div>
           <div className="card-body">
             {paymentFields.length === 0 ? (
@@ -3231,27 +4265,55 @@ export default function BillingPage() {
                 <span className="font-semibold">{formatCurrency(totals.totalAmount)}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-[var(--color-charcoal-light)]">Paid Amount</span>
+                <span className="text-[var(--color-charcoal-light)]">
+                  {extraPaidTowardsUdhari > 0 ? 'Paid Towards Current Bill' : 'Paid Amount'}
+                </span>
                 <span className="font-semibold text-[var(--color-success)]">{formatCurrency(totals.paidAmount)}</span>
               </div>
+              {extraPaidTowardsUdhari > 0 && (
+                <div className="flex justify-between text-sm">
+                  <span className="text-[var(--color-charcoal-light)]">Total Cash/Bank Received Now</span>
+                  <span className="font-bold text-[var(--color-success)] tabular-nums">
+                    {formatCurrency(totals.rawPaidTotal)}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between text-lg font-bold border-t border-[var(--color-border)] pt-2">
-                <span>Balance Due</span>
+                <span>Balance Due (Current Bill)</span>
                 <span className={cn(totals.balanceDue > 0 ? 'text-[var(--color-error)]' : 'text-[var(--color-success)]')}>
                   {formatCurrency(Math.max(0, totals.balanceDue))}
                 </span>
               </div>
-              {!isGstBill && puraniUdhari.total > 0 && (
+              {puraniUdhari.total > 0 && (
                 <div className="pt-2 border-t border-amber-200 space-y-1 text-sm">
                   <div className="flex justify-between text-amber-900">
                     <span>Purani Udhari (Previous Balance)</span>
                     <span className="font-semibold tabular-nums">+{formatCurrency(puraniUdhari.total)}</span>
                   </div>
+                  {extraPaidTowardsUdhari > 0 && (
+                    <>
+                      <div className="flex justify-between text-[var(--color-success)] font-medium">
+                        <span>Extra Paid Towards Purani Udhari</span>
+                        <span className="tabular-nums">-{formatCurrency(extraPaidTowardsUdhari)}</span>
+                      </div>
+                      <div className="flex justify-between text-amber-950 font-semibold">
+                        <span>Updated Purani Udhari Balance</span>
+                        <span className="tabular-nums">{formatCurrency(updatedPuraniUdhari)}</span>
+                      </div>
+                    </>
+                  )}
                   <div className="flex justify-between font-bold text-[var(--color-error)]">
-                    <span>Kul Baaki (This Estimate + Purani Udhari)</span>
+                    <span>Kul Baaki (Current Bill + Purani Udhari)</span>
                     <span className="tabular-nums">
-                      {formatCurrency(Math.max(0, Math.round(totals.balanceDue)) + puraniUdhari.total)}
+                      {formatCurrency(Math.max(0, Math.round(totals.balanceDue)) + updatedPuraniUdhari)}
                     </span>
                   </div>
+                </div>
+              )}
+              {paymentOverLimit > 0 && (
+                <div className="p-2.5 rounded bg-red-50 border border-red-200 text-xs text-red-700 flex items-center gap-1.5">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  Payment exceeds Current Bill + Purani Udhari by {formatCurrency(paymentOverLimit)}. Please adjust before finalizing.
                 </div>
               )}
               {totals.balanceDue > 0 && (
@@ -3382,6 +4444,15 @@ export default function BillingPage() {
         </div>
 
         {/* Actions */}
+        {outOfStockWarnings.length > 0 && !isFinalized && (
+          <div className="rounded-lg border border-orange-200 border-l-4 border-l-orange-500 bg-orange-50 px-4 py-2.5 flex items-center gap-2 text-xs sm:text-sm font-medium text-orange-800">
+            <AlertTriangle className="w-4 h-4 text-orange-600 shrink-0" />
+            <span>
+              {outOfStockWarnings.length}{' '}
+              {outOfStockWarnings.length === 1 ? 'item is' : 'items are'} not in available stock — billing is allowed and will proceed with warning confirmation.
+            </span>
+          </div>
+        )}
         <div className="flex flex-wrap gap-3 justify-end pt-4 border-t border-[var(--color-border)]">
           <button
             type="button"
@@ -3401,12 +4472,12 @@ export default function BillingPage() {
               {isSubmitting ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  Finalizing & Uploading...
+                  {editingBill ? 'Saving & Updating...' : 'Finalizing & Uploading...'}
                 </>
               ) : (
                 <>
                   <CheckCircle className="w-4 h-4" />
-                  Finalize Bill
+                  {editingBill ? `Update Rough Estimate #${editingBill.billNumber}` : 'Finalize Bill'}
                 </>
               )}
             </button>
@@ -3442,6 +4513,11 @@ export default function BillingPage() {
                 <p className="text-xs text-[var(--color-charcoal-light)] mt-0.5">
                   {formatDate(viewingBill.createdAt)} • {viewingBill.customerName} ({viewingBill.customerMobile})
                 </p>
+                {getSavedBillCustomerAddress(viewingBill) && (
+                  <p className="text-xs text-[var(--color-charcoal-light)] mt-0.5">
+                    Address: {getSavedBillCustomerAddress(viewingBill)}
+                  </p>
+                )}
               </div>
               <button
                 type="button"
@@ -3537,21 +4613,50 @@ export default function BillingPage() {
                   )}
                 </div>
               )}
-              {viewingBill.type === 'rough_estimate' &&
-                viewingBill.previousUdhari &&
-                viewingBill.previousUdhari > 0 && (
-                  <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="font-medium text-amber-900">
-                      Purani Udhari: <strong>+{formatCurrency(viewingBill.previousUdhari)}</strong>
+              {((viewingBill.puraniUdhariPaid || 0) > 0 ||
+                (viewingBill.type === 'rough_estimate' &&
+                  viewingBill.previousUdhari &&
+                  viewingBill.previousUdhari > 0)) && (
+                <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  {(viewingBill.puraniUdhariPaid || 0) > 0 && (
+                    <span className="font-medium text-[var(--color-success)]">
+                      Extra Paid (Purani Udhari): <strong>-{formatCurrency(viewingBill.puraniUdhariPaid || 0)}</strong>
                     </span>
-                    <span className="font-bold text-[var(--color-error)]">
-                      Kul Baaki (With Purani Udhari):{' '}
-                      {formatCurrency(Math.max(0, viewingBill.balanceDue) + viewingBill.previousUdhari)}
-                    </span>
-                  </div>
-                )}
+                  )}
+                  {viewingBill.type === 'rough_estimate' &&
+                    viewingBill.previousUdhari &&
+                    viewingBill.previousUdhari > 0 && (
+                      <>
+                        <span className="font-medium text-amber-900">
+                          Purani Udhari (Balance): <strong>+{formatCurrency(viewingBill.previousUdhari)}</strong>
+                        </span>
+                        <span className="font-bold text-[var(--color-error)]">
+                          Kul Baaki (With Purani Udhari):{' '}
+                          {formatCurrency(Math.max(0, viewingBill.balanceDue) + viewingBill.previousUdhari)}
+                        </span>
+                      </>
+                    )}
+                </div>
+              )}
               {viewingBill.notes && (
                 <p className="text-xs text-[var(--color-charcoal-light)]">Notes: {viewingBill.notes}</p>
+              )}
+              {(viewingBill.terms || shopTerms || viewingBill.invoiceFooter || shopFooter) && (
+                <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-ivory)]/50 p-3 space-y-1.5 text-xs">
+                  {(viewingBill.terms || shopTerms) && (
+                    <div>
+                      <p className="font-semibold text-[var(--color-charcoal)]">Terms &amp; Conditions</p>
+                      <p className="whitespace-pre-line text-[var(--color-charcoal-light)] leading-relaxed mt-0.5">
+                        {viewingBill.terms || shopTerms}
+                      </p>
+                    </div>
+                  )}
+                  {(viewingBill.invoiceFooter || shopFooter) && (
+                    <p className="text-[var(--color-primary)] font-medium italic">
+                      {viewingBill.invoiceFooter || shopFooter}
+                    </p>
+                  )}
+                </div>
               )}
             </div>
 
@@ -3559,6 +4664,16 @@ export default function BillingPage() {
               <button type="button" onClick={() => setViewingBill(null)} className="btn-secondary">
                 Close
               </button>
+              {viewingBill.type === 'rough_estimate' && (
+                <button
+                  type="button"
+                  onClick={() => handleStartEditRoughBill(viewingBill)}
+                  className="btn-secondary"
+                >
+                  <Edit className="w-4 h-4" />
+                  Edit Rough Bill
+                </button>
+              )}
               <button
                 type="button"
                 disabled={sharingBillId === viewingBill.id}
@@ -3654,7 +4769,7 @@ export default function BillingPage() {
                 </div>
               ) : (
                 customerPickerPagination.paginatedItems.map((c) => {
-                  const location = [c.city, c.state].filter(Boolean).join(', ');
+                  const fullAddress = formatCustomerAddressText(c);
                   return (
                     <button
                       key={c.id}
@@ -3673,7 +4788,7 @@ export default function BillingPage() {
                         </p>
                         <p className="text-xs text-[var(--color-charcoal-light)] mt-0.5">
                           {c.mobile}
-                          {location ? ` • ${location}` : ''}
+                          {fullAddress ? ` • ${fullAddress}` : ''}
                           {c.pan ? ` • PAN: ${c.pan}` : ''}
                         </p>
                       </div>

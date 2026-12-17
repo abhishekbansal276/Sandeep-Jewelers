@@ -389,6 +389,8 @@ export interface Order {
   items: OrderItem[];
   agreedRate: number;
   makingCharges: number;
+  makingType?: 'fixed' | 'per_gram' | 'percentage';
+  makingAmount?: number;
   estimatedAmount: number;
   advancePaid: number;
   additionalPayments: number;

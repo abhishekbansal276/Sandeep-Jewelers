@@ -101,6 +101,7 @@ interface LedgerEntry {
   customerId: string;
   customerName?: string;
   customerMobile?: string;
+  customerAddress?: string;
   branchId?: string;
   type: 'credit' | 'debit' | 'adjustment';
   description?: string;
@@ -160,6 +161,7 @@ interface ComputedUdhariRecord {
   billNumber: string;
   customerName: string;
   customerMobile: string;
+  customerAddress: string;
   soldItems: string[];
   subEntries: EnrichedUdhariSubEntry[];
   purpose: string;
@@ -429,6 +431,17 @@ export default function UdhariPage() {
       }
 
       const cust = customers.find((c) => c.id === custId);
+      const formatCustomerAddress = (customer?: Customer, fallback?: string) => {
+        const direct = (fallback || '').trim();
+        if (direct) return direct;
+        if (!customer) return '';
+        const primary = (customer.address || '').trim();
+        const rest = [customer.city, customer.state, customer.pincode].filter(Boolean).join(', ');
+        if (primary && rest && !primary.toLowerCase().includes((customer.city || '').toLowerCase())) {
+          return `${primary}, ${rest}`;
+        }
+        return primary || rest;
+      };
       for (const c of credits) {
         const st = stateByCreditId.get(c.id)!;
         const linkedBill = getLinkedBill(c);
@@ -494,6 +507,7 @@ export default function UdhariPage() {
               : c.billNumber || linkedBill?.billNumber || c.referenceId || '-',
           customerName: c.customerName || cust?.name || 'Customer',
           customerMobile: c.customerMobile || cust?.mobile || '',
+          customerAddress: formatCustomerAddress(cust, c.customerAddress),
           soldItems: combinedSoldItems.length > 0 ? combinedSoldItems : formatSoldItemsList(linkedBill, c.itemsSummary),
           subEntries,
           purpose:
@@ -542,10 +556,17 @@ export default function UdhariPage() {
         const billTag = r.billNumber || r.entry.description || 'Credit';
         return r.soldItems.length > 0 ? `${billTag}: ${r.soldItems.join('; ')}` : billTag;
       });
+      const primaryAddr = (c.address || '').trim();
+      const restAddr = [c.city, c.state, c.pincode].filter(Boolean).join(', ');
+      const fullAddress =
+        primaryAddr && restAddr && !primaryAddr.toLowerCase().includes((c.city || '').toLowerCase())
+          ? `${primaryAddr}, ${restAddr}`
+          : primaryAddr || restAddr;
       return {
         id: c.id,
         customer: c.name,
         mobile: c.mobile,
+        address: fullAddress,
         creditSales,
         payments,
         currentOutstanding,
@@ -577,6 +598,7 @@ export default function UdhariPage() {
       const matchesSearch =
         !q ||
         entry.customerName.toLowerCase().includes(q) ||
+        entry.customerAddress.toLowerCase().includes(q) ||
         entry.billNumber.toLowerCase().includes(q) ||
         entry.soldItems.some((s) => s.toLowerCase().includes(q)) ||
         entry.purpose.toLowerCase().includes(q);
@@ -588,7 +610,7 @@ export default function UdhariPage() {
     return udhariRecords.filter((rec) => {
       const entry = rec.entry;
       const itemsText = rec.soldItems.join(' ');
-      const label = `${entry.description || ''} ${rec.billNumber} ${entry.notes || ''} ${itemsText} ${rec.customerName}`.toLowerCase();
+      const label = `${entry.description || ''} ${rec.billNumber} ${entry.notes || ''} ${itemsText} ${rec.customerName} ${rec.customerAddress}`.toLowerCase();
       const matchesCustomer = !selectedCustomerId || entry.customerId === selectedCustomerId;
       const matchesSearch = !searchQuery || label.includes(searchQuery.toLowerCase());
       const dStr = new Date(entry.date).toISOString().split('T')[0];
@@ -600,7 +622,10 @@ export default function UdhariPage() {
   const filteredCustomerSummaries = useMemo(() => {
     const q = searchQuery.toLowerCase();
     return customerSummaries.filter(
-      (c) => c.customer.toLowerCase().includes(q) || c.mobile.includes(searchQuery)
+      (c) =>
+        c.customer.toLowerCase().includes(q) ||
+        c.mobile.includes(searchQuery) ||
+        c.address.toLowerCase().includes(q)
     );
   }, [customerSummaries, searchQuery]);
 
@@ -907,6 +932,7 @@ export default function UdhariPage() {
                 const rows = filteredCustomerSummaries.map((c) => ({
                   Customer: c.customer,
                   Mobile: c.mobile,
+                  Address: c.address,
                   'Total Credit': c.creditSales,
                   'Total Paid': c.payments,
                   'Current Outstanding': c.currentOutstanding,
@@ -1120,6 +1146,11 @@ export default function UdhariPage() {
                                     {rec.customerMobile && (
                                       <div className="text-xs text-[var(--color-charcoal-light)]">
                                         {rec.customerMobile}
+                                      </div>
+                                    )}
+                                    {rec.customerAddress && (
+                                      <div className="text-xs text-[var(--color-charcoal-light)] max-w-[220px] break-words">
+                                        {rec.customerAddress}
                                       </div>
                                     )}
                                   </td>
@@ -1403,6 +1434,11 @@ export default function UdhariPage() {
                               <td>
                                 <p className="font-medium text-[var(--color-charcoal)]">{entry.customerName}</p>
                                 <p className="text-sm text-[var(--color-charcoal-light)]">{entry.customerMobile}</p>
+                                {entry.customerAddress && (
+                                  <p className="text-xs text-[var(--color-charcoal-light)] max-w-[220px] break-words">
+                                    {entry.customerAddress}
+                                  </p>
+                                )}
                               </td>
                               <td className="max-w-xs">
                                 <div className="space-y-1">
@@ -1548,6 +1584,11 @@ export default function UdhariPage() {
                               <td>
                                 <p className="font-medium text-[var(--color-charcoal)]">{cust.customer}</p>
                                 <p className="text-sm text-[var(--color-charcoal-light)]">{cust.mobile}</p>
+                                {cust.address && (
+                                  <p className="text-xs text-[var(--color-charcoal-light)] max-w-[220px] break-words">
+                                    {cust.address}
+                                  </p>
+                                )}
                               </td>
                               <td className="max-w-xs">
                                 {cust.itemsTextList.length === 0 ? (
@@ -1813,6 +1854,15 @@ export default function UdhariPage() {
                     {' • '}
                     Started {formatDate(viewingEntry.date)}
                   </p>
+                  {(viewingEntry.customerAddress || cust?.address || cust?.city) && (
+                    <p className="text-xs text-[var(--color-charcoal-light)] mt-0.5">
+                      Address:{' '}
+                      {viewingEntry.customerAddress ||
+                        [cust?.address, cust?.city, cust?.state, cust?.pincode]
+                          .filter(Boolean)
+                          .join(', ')}
+                    </p>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -2133,6 +2183,11 @@ export default function UdhariPage() {
                   <p className="text-xs text-[var(--color-charcoal-light)]">
                     {custSummary.mobile} • Current Outstanding: {formatCurrency(custSummary.currentOutstanding)}
                   </p>
+                  {custSummary.address && (
+                    <p className="text-xs text-[var(--color-charcoal-light)] mt-0.5">
+                      Address: {custSummary.address}
+                    </p>
+                  )}
                 </div>
                 <button
                   type="button"

@@ -499,3 +499,16 @@ export async function uploadBillPdfToServerArchive(params: {
     return { ok: false, error: 'Network error uploading PDF' };
   }
 }
+
+/**
+ * Format a sequential document/bill number as "PREFIX-NUMBER" when prefix is provided,
+ * or "NUMBER" only when prefix is empty/omitted.
+ */
+export function formatSequentialBillNumber(
+  prefix: string | undefined | null,
+  numberValue: number
+): string {
+  const cleanPrefix = (prefix || '').trim();
+  const cleanNum = Math.max(1, Math.floor(Number(numberValue) || 1));
+  return cleanPrefix ? `${cleanPrefix}-${cleanNum}` : String(cleanNum);
+}

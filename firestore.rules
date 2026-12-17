@@ -87,12 +87,13 @@ service cloud.firestore {
       allow list: if isAuthenticated();
     }
 
-    // Bills - Owner / branch-scoped, immutable once finalized (except saving archive file metadata)
+    // Bills - Owner / branch-scoped; Rough Estimates can be edited, GST Invoices stay immutable once finalized
     match /bills/{billId} {
       allow read: if isAuthenticated() && (isOwner() || hasBranchAccess(resource.data.branchId));
       allow create: if isOwner();
       allow update: if isOwner() && (
         resource.data.status != 'finalized' ||
+        (resource.data.type == 'rough_estimate' && request.resource.data.type == 'rough_estimate') ||
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['driveFileId', 'driveFileName', 'updatedAt'])
       );
       allow delete: if false;

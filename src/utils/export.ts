@@ -91,8 +91,11 @@ export interface BillPdfPayload {
   paidAmount: number;
   balanceDue: number;
   previousUdhari?: number;
+  puraniUdhariPaid?: number;
   udhariSummary?: string;
   notes?: string;
+  terms?: string;
+  invoiceFooter?: string;
 }
 
 function pdfCurrency(amount: number): string {
@@ -361,22 +364,81 @@ async function createBillPDFDocument(bill: BillPdfPayload): Promise<{ doc: JsPDF
     drawTotalRow('Remaining Amount:', pdfCurrency(0), false, [21, 128, 61]);
   }
 
+  if ((bill.puraniUdhariPaid || 0) > 0) {
+    drawTotalRow('Extra Paid (Purani Udhari):', pdfCurrency(bill.puraniUdhariPaid || 0), false, [21, 128, 61]);
+    drawTotalRow(
+      'Total Received Now:',
+      pdfCurrency((Number(bill.paidAmount) || 0) + (Number(bill.puraniUdhariPaid) || 0)),
+      true,
+      [21, 128, 61]
+    );
+  }
+
   if (!isGst && bill.previousUdhari && bill.previousUdhari > 0) {
-    drawTotalRow('Purani Udhari (Prev.):', `+${pdfCurrency(bill.previousUdhari)}`, true, [180, 83, 9]);
+    drawTotalRow('Purani Udhari (Balance):', `+${pdfCurrency(bill.previousUdhari)}`, true, [180, 83, 9]);
     drawTotalRow(
       'Kul Baaki (With Purani):',
       pdfCurrency(Math.max(0, bill.balanceDue) + bill.previousUdhari),
       true,
       [185, 28, 28]
     );
+  } else if (!isGst && (bill.puraniUdhariPaid || 0) > 0) {
+    drawTotalRow('Purani Udhari (Balance):', pdfCurrency(0), true, [21, 128, 61]);
   }
 
   // Amount in words
-  const wordsY = Math.max(leftY, rightY) + 6;
+  let bottomY = Math.max(leftY, rightY) + 6;
+  const maxContentWidth = pageWidth - margin * 2;
+  const wordsLines = doc.splitTextToSize(
+    `Amount in Words: ${numberToWords(Math.round(bill.totalAmount))}`,
+    maxContentWidth
+  );
+  if (bottomY + wordsLines.length * 4 > 282) {
+    doc.addPage();
+    bottomY = 18;
+  }
   doc.setFont('helvetica', 'italic');
   doc.setFontSize(8);
   doc.setTextColor(95, 90, 82);
-  doc.text(`Amount in Words: ${numberToWords(Math.round(bill.totalAmount))}`, margin, wordsY);
+  doc.text(wordsLines, margin, bottomY);
+  bottomY += wordsLines.length * 4 + 3;
+
+  const trimmedTerms = bill.terms?.trim();
+  const trimmedFooter = bill.invoiceFooter?.trim();
+
+  if (trimmedTerms) {
+    const termsLines = doc.splitTextToSize(trimmedTerms, maxContentWidth);
+    const blockHeight = 8 + termsLines.length * 3.8;
+    if (bottomY + blockHeight > 282) {
+      doc.addPage();
+      bottomY = 18;
+    }
+    doc.setDrawColor(232, 224, 210);
+    doc.line(margin, bottomY, pageWidth - margin, bottomY);
+    bottomY += 5;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(62, 54, 46);
+    doc.text('Terms & Conditions:', margin, bottomY);
+    bottomY += 4;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(95, 90, 82);
+    doc.text(termsLines, margin, bottomY);
+    bottomY += termsLines.length * 3.8 + 2;
+  }
+
+  if (trimmedFooter) {
+    const footerLines = doc.splitTextToSize(trimmedFooter, maxContentWidth);
+    if (bottomY + footerLines.length * 4 > 284) {
+      doc.addPage();
+      bottomY = 18;
+    }
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(8);
+    doc.setTextColor(122, 92, 42);
+    doc.text(footerLines, pageWidth / 2, bottomY + 2, { align: 'center' });
+  }
 
   const prefix = isGst ? 'GST-Invoice' : 'Rough-Estimate';
   const rawName = `${prefix}-${bill.billNumber || bill.dateStr.replace(/\//g, '-')}.pdf`;

@@ -47,7 +47,7 @@ import {
 } from '@/types';
 import { useAuth } from '@/context/AuthContext';
 import { useConfirm } from '@/context/ConfirmContext';
-import { addDocument, fetchCollection, updateDocument } from '@/lib/firestore-helpers';
+import { addDocument, fetchCollection, fetchDoc, updateDocument } from '@/lib/firestore-helpers';
 import {
   BILL_CATEGORIES,
   BILL_METALS,
@@ -60,6 +60,7 @@ import {
   calculateBillSummaryTotals,
   calculateUdhariPlanSchedule,
   computeCustomerOpenUdhari,
+  formatSequentialBillNumber,
   uploadBillPdfToServerArchive,
 } from '@/lib/billing-helpers';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
@@ -130,12 +131,14 @@ export default function KittyPage() {
   const [sequences, setSequences] = useState<NumberSequence[]>([]);
   const [billsList, setBillsList] = useState<KittyLinkedBill[]>([]);
   const [ledgerEntries, setLedgerEntries] = useState<LedgerEntryLike[]>([]);
+  const [shopTerms, setShopTerms] = useState('');
+  const [shopFooter, setShopFooter] = useState('');
   const [loading, setLoading] = useState(true);
 
   const loadKittyData = async () => {
     setLoading(true);
     try {
-      const [sData, mData, cData, tData, prodData, ratesData, seqData, billsData, ledgerData] =
+      const [sData, mData, cData, tData, prodData, ratesData, seqData, billsData, ledgerData, shopDoc] =
         await Promise.all([
           fetchCollection<KittyScheme>('kittySchemes'),
           fetchCollection<KittyMember>('kittyMembers'),
@@ -146,6 +149,7 @@ export default function KittyPage() {
           fetchCollection<NumberSequence>('numberSequences'),
           fetchCollection<KittyLinkedBill>('bills'),
           fetchCollection<LedgerEntryLike>('customerLedger'),
+          fetchDoc<{ terms?: string; invoiceFooter?: string }>('shops', 'shop_1'),
         ]);
       setSchemes(sData);
       setMembers(mData);
@@ -156,6 +160,8 @@ export default function KittyPage() {
       setSequences(seqData);
       setBillsList(billsData);
       setLedgerEntries(ledgerData);
+      setShopTerms((shopDoc?.terms || '').trim());
+      setShopFooter((shopDoc?.invoiceFooter || '').trim());
     } catch {
       toast.error('Failed to load kitty data');
     } finally {
@@ -839,16 +845,26 @@ export default function KittyPage() {
           (s) => s.branchId === activeBranchId && s.series === redemptionBillType
         );
         const nextNum = seq
-          ? (seq.lastNumber || 0) + 1
+          ? (Number(seq.lastNumber) || 0) + 1
           : billsList.filter((b) => b.branchId === activeBranchId && b.type === redemptionBillType)
               .length + 1;
-        const prefix = seq?.prefix || (isRedGstBill ? 'GST' : 'EST');
-        createdBillNumber = `${prefix}-${activeBranchId.replace('branch_', '00')}-${String(
-          nextNum
-        ).padStart(3, '0')}`;
+        const rawPrefix = seq
+          ? seq.prefix ?? ''
+          : isRedGstBill
+          ? activeBranch?.invoicePrefix ?? ''
+          : activeBranch?.estimatePrefix ?? '';
+        createdBillNumber = formatSequentialBillNumber(rawPrefix, nextNum);
 
         if (seq) {
           await updateDocument('numberSequences', seq.id, { lastNumber: nextNum, updatedAt: now });
+        } else {
+          await addDocument('numberSequences', {
+            branchId: activeBranchId,
+            series: redemptionBillType,
+            prefix: rawPrefix.trim(),
+            lastNumber: nextNum,
+            updatedAt: now,
+          });
         }
 
         const totalPaidOnBill = Math.round(kittyAppliedToBill + redExtraPaidTotal);
@@ -931,6 +947,8 @@ export default function KittyPage() {
               : undefined,
           udhariSummary: udhariSummaryText,
           notes: billNotesCombined,
+          terms: shopTerms || undefined,
+          invoiceFooter: shopFooter || undefined,
         };
 
         uploadResult = await uploadBillPdfToServerArchive({
@@ -968,6 +986,8 @@ export default function KittyPage() {
           kittyTokenNumber: redemptionMember.tokenNumber,
           status: 'finalized',
           notes: billNotesCombined,
+          terms: shopTerms,
+          invoiceFooter: shopFooter,
           driveFileId: uploadResult.fileId || '',
           driveFileName: uploadResult.fileName || '',
           createdAt: now,
