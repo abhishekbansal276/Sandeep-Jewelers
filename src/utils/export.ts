@@ -345,7 +345,7 @@ async function createBillPDFDocument(bill: BillPdfPayload): Promise<{ doc: JsPDF
   const paymentModeStr =
     activePaymentMethods.length > 0
       ? activePaymentMethods.join(' / ')
-      : bill.balanceDue > 0
+      : !isGst && bill.balanceDue > 0
       ? 'Credit / Udhari'
       : '-';
 
@@ -664,12 +664,13 @@ async function createBillPDFDocument(bill: BillPdfPayload): Promise<{ doc: JsPDF
   drawBankRow('A/C No.:', acNoIfscLine);
   drawBankRow('UPI ID:', upiLine);
 
-  if (bill.udhariSummary || bill.notes) {
+  const pdfUdhariSummary = !isGst ? bill.udhariSummary : undefined;
+  if (pdfUdhariSummary || bill.notes) {
     lY += 0.8;
     doc.setFont('helvetica', 'italic');
     doc.setFontSize(6.9);
     doc.setTextColor(MUTED[0], MUTED[1], MUTED[2]);
-    const extraNote = [bill.udhariSummary, bill.notes].filter(Boolean).join(' \u2022 ');
+    const extraNote = [pdfUdhariSummary, bill.notes].filter(Boolean).join(' \u2022 ');
     const noteLines = doc.splitTextToSize(extraNote, leftSummaryW - 7).slice(0, 2);
     doc.text(noteLines, margin + 3.5, lY);
   }

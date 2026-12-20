@@ -730,7 +730,7 @@ export default function BillingPage() {
     };
   };
 
-  const udhariPreview = calculateUdhariSchedule(totals.balanceDue, nowMs);
+  const udhariPreview = calculateUdhariSchedule(!isGstBill ? totals.balanceDue : 0, nowMs);
 
   const handleRemovePayment = async (index: number) => {
     const p = payments[index];
@@ -769,6 +769,15 @@ export default function BillingPage() {
       totalAmount: number;
       remaining: number;
     };
+
+    if (isGstBill) {
+      return {
+        customerId: '',
+        total: 0,
+        openItems: [] as Array<{ id: string; billNumber: string; remaining: number; date: Date }>,
+        detailRows: [] as PuraniUdhariDetailRow[],
+      };
+    }
 
     if (!matchedCust) {
       return {
@@ -943,7 +952,7 @@ export default function BillingPage() {
     );
 
     return { customerId: matchedCust.id, total, openItems, detailRows };
-  }, [selectedCustomer, customerIdVal, customerMobileVal, customers, ledgerEntries, billsList, editingBill]);
+  }, [isGstBill, selectedCustomer, customerIdVal, customerMobileVal, customers, ledgerEntries, billsList, editingBill]);
 
   const billTotalRounded = Math.round(totals.totalAmount);
   const rawPaidRounded = Math.round(totals.rawPaidTotal);
@@ -1198,7 +1207,7 @@ export default function BillingPage() {
       );
       return;
     }
-    if (previewTotals.balanceDue > 0 && udhariRepaymentType === 'fixed_date' && !udhariFixedDate) {
+    if (allowPuraniUdhariOnBill && previewTotals.balanceDue > 0 && udhariRepaymentType === 'fixed_date' && !udhariFixedDate) {
       toast.error('Please select a fixed due date for remaining Udhari balance');
       return;
     }
@@ -1500,7 +1509,7 @@ export default function BillingPage() {
         }
       }
 
-      if (extraPaidForUdhari > 0) {
+      if (isRoughFinal && extraPaidForUdhari > 0) {
         let leftToApplyDebit = extraPaidForUdhari;
         let runningBalance = puraniUdhari.total;
         const addedDebits: BillingLedgerRecord[] = [];
@@ -1654,7 +1663,7 @@ export default function BillingPage() {
             )
           );
         }
-      } else if (balanceDue > 0) {
+      } else if (isRoughFinal && balanceDue > 0) {
         const schedule = calculateUdhariSchedule(balanceDue, now.getTime());
         const dueDate = schedule.dueDate || new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
         const scheduleSummary =
@@ -1889,7 +1898,7 @@ export default function BillingPage() {
               customerAddress: data.customerAddress || '',
               branchId: activeBranchId,
               type: 'credit',
-              description: `${effectiveBillType === 'gst_invoice' ? 'GST Bill' : 'Estimate'} #${billNumber}`,
+              description: `Estimate #${billNumber}`,
               itemsSummary,
               principalAmount: balanceDue,
               interestRate: schedule.ratePct,
@@ -1918,7 +1927,7 @@ export default function BillingPage() {
                 type: 'credit',
                 billNumber,
                 referenceId: billId,
-                description: `${effectiveBillType === 'gst_invoice' ? 'GST Bill' : 'Estimate'} #${billNumber}`,
+                description: `Estimate #${billNumber}`,
                 itemsSummary,
                 principalAmount: balanceDue,
                 interestRate: schedule.ratePct,
@@ -2484,7 +2493,7 @@ export default function BillingPage() {
       }));
 
     const udhariSummaryText =
-      totals.balanceDue > 0
+      !isGstBill && totals.balanceDue > 0
         ? udhariRepaymentType === 'monthly_emi'
           ? `Balance Rs. ${Math.round(totals.balanceDue).toLocaleString('en-IN')} | Biyaj ${udhariPreview.ratePct}%/mo | EMI Rs. ${udhariPreview.emiAmount.toLocaleString('en-IN')} x ${udhariPreview.monthsCount} mos (Payable Rs. ${udhariPreview.totalPayable.toLocaleString('en-IN')})`
           : `Balance Rs. ${Math.round(totals.balanceDue).toLocaleString('en-IN')} | Biyaj ${udhariPreview.ratePct}% | Due ${udhariFixedDate || '30 days'} (Payable Rs. ${udhariPreview.totalPayable.toLocaleString('en-IN')})`
@@ -2781,7 +2790,15 @@ export default function BillingPage() {
                         type="radio"
                         value="gst_invoice"
                         checked={billType === 'gst_invoice'}
-                        onChange={() => { setBillType('gst_invoice'); setValue('billType', 'gst_invoice'); }}
+                        onChange={() => {
+                          setBillType('gst_invoice');
+                          setValue('billType', 'gst_invoice');
+                          payments.forEach((p, idx) => {
+                            if (p.method === 'credit') {
+                              setValue(`payments.${idx}.method`, 'cash');
+                            }
+                          });
+                        }}
                         className="sr-only"
                       />
                       GST Invoice
@@ -4271,7 +4288,7 @@ export default function BillingPage() {
                       {formatCurrency(Math.max(0, totals.balanceDue))}
                     </span>
                   </div>
-                  {puraniUdhari.total > 0 && (
+                  {!isGstBill && puraniUdhari.total > 0 && (
                     <>
                       <div className="flex justify-between text-amber-800 pt-1">
                         <span>Purani Udhari (Prev.)</span>
@@ -4314,7 +4331,8 @@ export default function BillingPage() {
           <div className="card-header flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-lg font-semibold text-[var(--color-charcoal)]">Payments</h2>
             <div className="flex flex-wrap items-center gap-2">
-              {puraniUdhari.total > 0 &&
+              {!isGstBill &&
+                puraniUdhari.total > 0 &&
                 billTotalRounded + puraniUdhari.total - rawPaidRounded > 0 && (
                   <button
                     type="button"
@@ -4356,7 +4374,7 @@ export default function BillingPage() {
                         rules={{ required: true }}
                         render={({ field }) => (
                           <select {...field} className="input w-full">
-                            {PAYMENT_METHODS.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
+                            {PAYMENT_METHODS.filter((m) => !isGstBill || m.value !== 'credit').map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
                           </select>
                         )}
                       />
@@ -4471,7 +4489,7 @@ export default function BillingPage() {
                     : `Payment exceeds Current Bill total by ${formatCurrency(paymentOverLimit)}. Please adjust before finalizing.`}
                 </div>
               )}
-              {totals.balanceDue > 0 && (
+              {!isGstBill && totals.balanceDue > 0 && (
                 <div className="mt-3 pt-3 border-t border-[var(--color-border)] space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-xs font-medium text-[var(--color-warning)] flex items-center gap-1.5">
@@ -5124,10 +5142,16 @@ export default function BillingPage() {
                   </div>
                   <div>
                     <span className="text-[var(--color-charcoal-light)]">
-                      {confirmExtraUdhari > 0 ? 'Updated Purani Udhari' : 'Balance / Udhari'}
+                      {!isRoughConfirm
+                        ? 'Balance Due'
+                        : confirmExtraUdhari > 0
+                        ? 'Updated Purani Udhari'
+                        : 'Balance / Udhari'}
                     </span>
                     <p className="text-sm font-bold text-[var(--color-primary)] tabular-nums">
-                      {confirmExtraUdhari > 0
+                      {!isRoughConfirm
+                        ? formatCurrency(Math.max(0, Math.round(confirmTotals.balanceDue)))
+                        : confirmExtraUdhari > 0
                         ? formatCurrency(confirmUpdatedPurani)
                         : confirmTotals.balanceDue > 0
                         ? `${formatCurrency(Math.round(confirmTotals.balanceDue))} (${udhariPreview.ratePct}%${udhariRepaymentType === 'fixed_date' ? '' : '/mo'})`
