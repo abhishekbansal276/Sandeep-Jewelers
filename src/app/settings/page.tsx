@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { cn } from '@/utils/cn';
-import { Branch, NumberSequence } from '@/types';
+import { BillTemplateId, Branch, NumberSequence } from '@/types';
 import { useAuth } from '@/context/AuthContext';
 import { useConfirm } from '@/context/ConfirmContext';
 import { addDocument, deleteDocument, fetchCollection, fetchDoc, saveDocument, updateDocument } from '@/lib/firestore-helpers';
@@ -71,12 +71,15 @@ const STATES = [
 
 interface ShopForm {
   name: string;
+  tagline?: string;
+  defaultBillTemplate?: BillTemplateId;
   website?: string;
   address: string;
   phone: string;
   email: string;
   bankDetails?: {
     bankName?: string;
+    accountName?: string;
     accountNumber?: string;
     ifsc?: string;
     branch?: string;
@@ -604,16 +607,31 @@ export default function SettingsPage() {
                         <input {...shopRegister('name')} className="input" />
                       </div>
                       <div>
+                        <label className="label">Invoice Tagline</label>
+                        <input
+                          {...shopRegister('tagline')}
+                          className="input"
+                          placeholder="FINE GOLD • PLATINUM • DIAMOND STUDIO"
+                        />
+                      </div>
+                      <div>
+                        <label className="label">Default Bill PDF Template</label>
+                        <select {...shopRegister('defaultBillTemplate')} className="input">
+                          <option value="midnight_navy">Midnight Navy &amp; Gold</option>
+                          <option value="royal_maroon">Royal Maroon &amp; Ivory</option>
+                        </select>
+                      </div>
+                      <div>
                         <label className="label">Website</label>
                         <input {...shopRegister('website')} className="input" />
-                      </div>
-                      <div className="sm:col-span-2">
-                        <label className="label">Address *</label>
-                        <textarea {...shopRegister('address')} className="input" rows={2} />
                       </div>
                       <div>
                         <label className="label">Phone</label>
                         <input {...shopRegister('phone')} className="input" />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="label">Address *</label>
+                        <textarea {...shopRegister('address')} className="input" rows={2} />
                       </div>
                       <div>
                         <label className="label">Email</label>
@@ -621,19 +639,27 @@ export default function SettingsPage() {
                       </div>
                       <div>
                         <label className="label">Bank Name</label>
-                        <input {...shopRegister('bankDetails.bankName')} className="input" />
+                        <input {...shopRegister('bankDetails.bankName')} className="input" placeholder="e.g. HDFC Bank" />
+                      </div>
+                      <div>
+                        <label className="label">Bank Branch</label>
+                        <input {...shopRegister('bankDetails.branch')} className="input" placeholder="e.g. Main Market Branch" />
+                      </div>
+                      <div>
+                        <label className="label">Account Holder Name</label>
+                        <input {...shopRegister('bankDetails.accountName')} className="input" placeholder="e.g. Sandeep Jewellers" />
                       </div>
                       <div>
                         <label className="label">Account Number</label>
                         <input {...shopRegister('bankDetails.accountNumber')} className="input" />
                       </div>
                       <div>
-                        <label className="label">IFSC</label>
+                        <label className="label">IFSC Code</label>
                         <input {...shopRegister('bankDetails.ifsc')} className="input" />
                       </div>
                       <div>
                         <label className="label">UPI ID</label>
-                        <input {...shopRegister('bankDetails.upiId')} className="input" />
+                        <input {...shopRegister('bankDetails.upiId')} className="input" placeholder="yourshop@upi" />
                       </div>
                       <div className="sm:col-span-2">
                         <label className="label">Invoice Footer</label>

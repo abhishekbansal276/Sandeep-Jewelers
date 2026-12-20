@@ -33,7 +33,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { formatCurrency, formatDate, formatNumber, formatWeight, numberToWords } from '@/utils/format';
-import { BillPdfPayload, exportToExcel } from '@/utils/export';
+import { BillPdfBankDetails, BillPdfPayload, BillPdfTemplate, exportToExcel } from '@/utils/export';
 import { toast } from 'react-hot-toast';
 import { cn } from '@/utils/cn';
 import {
@@ -133,6 +133,14 @@ export default function KittyPage() {
   const [ledgerEntries, setLedgerEntries] = useState<LedgerEntryLike[]>([]);
   const [shopTerms, setShopTerms] = useState('');
   const [shopFooter, setShopFooter] = useState('');
+  const [shopInfo, setShopInfo] = useState<{
+    name?: string;
+    tagline?: string;
+    defaultBillTemplate?: BillPdfTemplate;
+    address?: string;
+    phone?: string;
+    bankDetails?: BillPdfBankDetails;
+  }>({});
   const [loading, setLoading] = useState(true);
 
   const loadKittyData = async () => {
@@ -149,7 +157,16 @@ export default function KittyPage() {
           fetchCollection<NumberSequence>('numberSequences'),
           fetchCollection<KittyLinkedBill>('bills'),
           fetchCollection<LedgerEntryLike>('customerLedger'),
-          fetchDoc<{ terms?: string; invoiceFooter?: string }>('shops', 'shop_1'),
+          fetchDoc<{
+            name?: string;
+            tagline?: string;
+            defaultBillTemplate?: BillPdfTemplate;
+            address?: string;
+            phone?: string;
+            bankDetails?: BillPdfBankDetails;
+            terms?: string;
+            invoiceFooter?: string;
+          }>('shops', 'shop_1'),
         ]);
       setSchemes(sData);
       setMembers(mData);
@@ -162,6 +179,15 @@ export default function KittyPage() {
       setLedgerEntries(ledgerData);
       setShopTerms((shopDoc?.terms || '').trim());
       setShopFooter((shopDoc?.invoiceFooter || '').trim());
+      setShopInfo({
+        name: (shopDoc?.name || '').trim(),
+        tagline: (shopDoc?.tagline || '').trim(),
+        defaultBillTemplate:
+          shopDoc?.defaultBillTemplate === 'royal_maroon' ? 'royal_maroon' : 'midnight_navy',
+        address: (shopDoc?.address || '').trim(),
+        phone: (shopDoc?.phone || '').trim(),
+        bankDetails: shopDoc?.bankDetails,
+      });
     } catch {
       toast.error('Failed to load kitty data');
     } finally {
@@ -882,15 +908,34 @@ export default function KittyPage() {
               : `Balance Rs. ${redBillBalanceDue.toLocaleString('en-IN')} | Biyaj ${redUdhariPreview.ratePct}% | Due ${redUdhariFixedDate || '30 days'} (Payable Rs. ${redUdhariPreview.totalPayable.toLocaleString('en-IN')})`
             : undefined;
 
+        const redState = activeBranch?.state || '';
+        const redStateCode = activeBranch?.stateCode || '';
+        const redAddress = [
+          activeBranch?.address || shopInfo.address,
+          activeBranch?.city,
+          redState,
+        ]
+          .filter(Boolean)
+          .join(', ');
+
         const pdfPayload: BillPdfPayload = {
           billType: redemptionBillType,
+          template: shopInfo.defaultBillTemplate || 'midnight_navy',
           billNumber: createdBillNumber,
           dateStr: now.toLocaleDateString('en-IN'),
           statusLabel: 'Finalized',
+          shopName: shopInfo.name || activeBranchName,
+          shopTagline: shopInfo.tagline || undefined,
           branchName: activeBranchName,
-          branchAddress: activeBranch?.address,
-          branchPhone: activeBranch?.phone,
+          branchAddress: redAddress || undefined,
+          branchState: redState || undefined,
+          branchStateCode: redStateCode || undefined,
+          placeOfSupply: redState
+            ? `${redState}${redStateCode ? ` (${redStateCode})` : ''}`
+            : redStateCode || undefined,
+          branchPhone: activeBranch?.phone || shopInfo.phone || undefined,
           branchGstin: activeBranch?.gstin,
+          bankDetails: shopInfo.bankDetails,
           customerName: cust?.name || custName,
           customerMobile: cust?.mobile || '',
           customerAddress: cust?.address,
@@ -898,6 +943,10 @@ export default function KittyPage() {
           customerGstin: cust?.gstin,
           items: redemptionItems.map((it) => {
             const calc = calculateBillItemTotals(it, isRedGstBill);
+            const otherAmt = (it.otherCharges || []).reduce(
+              (s, oc) => s + (Number(oc.amount) || 0),
+              0
+            );
             return {
               productCode: it.productCode,
               huid: it.huid,
@@ -912,6 +961,7 @@ export default function KittyPage() {
               makingAmount: calc.makingAmount,
               makingCharges: it.makingCharges,
               makingType: it.makingType,
+              otherChargesAmount: otherAmt,
               discountAmount: calc.discountAmount,
               taxableValue: calc.taxableValue,
               totalAmount: calc.totalAmount,
@@ -988,6 +1038,7 @@ export default function KittyPage() {
           notes: billNotesCombined,
           terms: shopTerms,
           invoiceFooter: shopFooter,
+          billTemplate: shopInfo.defaultBillTemplate || 'midnight_navy',
           driveFileId: uploadResult.fileId || '',
           driveFileName: uploadResult.fileName || '',
           createdAt: now,

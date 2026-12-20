@@ -35,11 +35,18 @@ import { formatCurrency, formatDate, formatDateTime, formatNumber, formatWeight 
 import { exportToExcel } from '@/utils/export';
 import { toast } from 'react-hot-toast';
 import { cn } from '@/utils/cn';
-import { Customer, Karigar, Order } from '@/types';
+import { Customer, Karigar, Order, ProductImage } from '@/types';
 import { useAuth } from '@/context/AuthContext';
 import { useConfirm } from '@/context/ConfirmContext';
 import { addDocument, fetchCollection, updateDocument } from '@/lib/firestore-helpers';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { ProductPhotoThumb } from '@/components/products/ProductPhoto';
+import { DrivePhotoPickerSection } from '@/components/products/PhotoUploadControl';
+import {
+  PendingPhotoItem,
+  getPrimaryProductImage,
+  uploadPendingPhotosToDrive,
+} from '@/lib/product-photo';
 
 const ORDER_STATUSES = [
   { value: 'received', label: 'Order Received', color: 'badge-info' },
@@ -64,7 +71,7 @@ const STATUS_FLOW: Order['status'][] = [
 ];
 
 export default function OrdersPage() {
-  const { dataReady, user, branchId, branches } = useAuth();
+  const { dataReady, user, firebaseUser, branchId, branches } = useAuth();
   const { confirm } = useConfirm();
   const [orders, setOrders] = useState<Order[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -78,8 +85,18 @@ export default function OrdersPage() {
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
   const [showStatusModal, setShowStatusModal] = useState<Order | null>(null);
   const [showImageModal, setShowImageModal] = useState<string | null>(null);
-  const [uploadingImages, setUploadingImages] = useState<string[]>([]);
+  const [modalExistingImages, setModalExistingImages] = useState<ProductImage[]>([]);
+  const [modalPendingPhotos, setModalPendingPhotos] = useState<PendingPhotoItem[]>([]);
+  const [uploadingPhotoStep, setUploadingPhotoStep] = useState(false);
   const [nowMs, setNowMs] = useState<number | null>(null);
+
+  const resetModalPhotos = (existing: ProductImage[] = []) => {
+    setModalExistingImages(existing);
+    setModalPendingPhotos((prev) => {
+      prev.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+      return [];
+    });
+  };
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [updatingStatus, setUpdatingStatus] = useState(false);
@@ -224,6 +241,7 @@ export default function OrdersPage() {
       customerInstructions: '',
       designApproval: false,
     });
+    resetModalPhotos([]);
     setShowOrderModal(true);
   };
 
@@ -235,6 +253,11 @@ export default function OrdersPage() {
       bookingDate: new Date(order.bookingDate).toISOString().split('T')[0],
       expectedDeliveryDate: new Date(order.expectedDeliveryDate).toISOString().split('T')[0],
     });
+    const existingOrderImages: ProductImage[] = (order.items?.[0]?.images || []).map((img, i) => ({
+      ...img,
+      isPrimary: i === 0,
+    }));
+    resetModalPhotos(existingOrderImages);
     setShowOrderModal(true);
   };
 
@@ -273,6 +296,48 @@ export default function OrdersPage() {
     if (!ok) return;
     setSaving(true);
     try {
+      const orderNum =
+        editingOrder?.orderNumber ||
+        `ORD-${new Date().getFullYear()}-${String(orders.length + 1).padStart(3, '0')}`;
+      let combinedImages = [...modalExistingImages];
+      if (modalPendingPhotos.length > 0) {
+        setUploadingPhotoStep(true);
+        try {
+          combinedImages = await uploadPendingPhotosToDrive({
+            firebaseUser,
+            existingImages: modalExistingImages,
+            pendingPhotos: modalPendingPhotos,
+            code: orderNum,
+            filePrefix: 'ORDER',
+          });
+        } catch (photoErr) {
+          const msg = photoErr instanceof Error ? photoErr.message : 'Photo upload failed';
+          toast.error(`Photo upload failed: ${msg}`);
+          setUploadingPhotoStep(false);
+          setSaving(false);
+          return;
+        }
+        setUploadingPhotoStep(false);
+      }
+
+      const itemsWithImages = items.map((it: Record<string, unknown>, idx: number) =>
+        idx === 0
+          ? {
+              ...it,
+              images: combinedImages.map((img) => ({
+                id: img.id,
+                fileName: img.fileName,
+                driveFileId: img.driveFileId,
+                driveUrl: img.driveUrl,
+                mimeType: img.mimeType,
+                size: img.size,
+                uploadedAt: img.uploadedAt,
+                uploadedBy: img.uploadedBy,
+              })),
+            }
+          : it
+      );
+
       const now = new Date();
       const makingAmount = Math.round(pricing.makingAmount);
       const estimatedAmount = pricing.estimatedAmount;
@@ -283,7 +348,7 @@ export default function OrdersPage() {
         branchId: data.branchId || 'branch_1',
         bookingDate: new Date(data.bookingDate),
         expectedDeliveryDate: new Date(data.expectedDeliveryDate),
-        items,
+        items: itemsWithImages,
         agreedRate,
         makingCharges,
         makingType,
@@ -304,22 +369,23 @@ export default function OrdersPage() {
         await updateDocument('orders', editingOrder.id, payload);
         toast.success('Order updated!');
       } else {
-        const orderNumber = `ORD-${new Date().getFullYear()}-${String(orders.length + 1).padStart(3, '0')}`;
         await addDocument('orders', {
           ...payload,
-          orderNumber,
+          orderNumber: orderNum,
           statusHistory: [{ id: `osh_${Date.now()}`, status: 'received', date: now, updatedBy: user?.uid || '' }],
           createdAt: now,
           createdBy: user?.uid || '',
         });
         toast.success('Order created!');
       }
+      resetModalPhotos([]);
       setShowOrderModal(false);
       setEditingOrder(null);
       await loadOrdersData();
     } catch {
       toast.error('Failed to save order');
     } finally {
+      setUploadingPhotoStep(false);
       setSaving(false);
     }
   };
@@ -357,25 +423,6 @@ export default function OrdersPage() {
   const handleStatusChange = (order: Order) => {
     setSelectedOrder(order);
     setShowStatusModal(order);
-  };
-
-  const handleImageUpload = (files: FileList) => {
-    const fileArray = Array.from(files);
-    fileArray.forEach(file => {
-      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-        toast.error(`${file.name}: Only JPEG, PNG, WebP allowed`);
-        return;
-      }
-      if (file.size > 5 * 1024 * 1024) {
-        toast.error(`${file.name}: File size must be less than 5MB`);
-        return;
-      }
-      setUploadingImages(prev => [...prev, file.name]);
-      setTimeout(() => {
-        setUploadingImages(prev => prev.filter(f => f !== file.name));
-        toast.success(`${file.name} uploaded successfully`);
-      }, 1500);
-    });
   };
 
   const getStatusConfig = (status: string) => {
@@ -632,11 +679,19 @@ export default function OrdersPage() {
                               <p className="text-sm text-[var(--color-charcoal-light)]">{customer?.mobile}</p>
                             </td>
                             <td>
-                              <div className="space-y-1">
-                                {order.items.map((item, i) => (
-                                  <div key={item.id} className="text-sm">
-                                    <span className="font-medium">{item.name}</span>
-                                    <span className="text-[var(--color-charcoal-light)] ml-2">{item.purity} • ~{formatNumber(item.estimatedWeight, 3)}g</span>
+                              <div className="space-y-1.5">
+                                {order.items.map((item) => (
+                                  <div key={item.id} className="flex items-center gap-2 text-sm">
+                                    <ProductPhotoThumb
+                                      image={getPrimaryProductImage(item)}
+                                      alt={item.name || order.orderNumber}
+                                      size="xs"
+                                      showEmptyPlaceholder={false}
+                                    />
+                                    <div>
+                                      <span className="font-medium">{item.name}</span>
+                                      <span className="text-[var(--color-charcoal-light)] ml-2">{item.purity} • ~{formatNumber(item.estimatedWeight, 3)}g</span>
+                                    </div>
                                   </div>
                                 ))}
                               </div>
@@ -915,28 +970,34 @@ export default function OrdersPage() {
                           <p className="text-sm text-[var(--color-charcoal-light)]">Estimated Weight: {formatWeight(item.estimatedWeight)}</p>
                           {item.designNotes && <p className="text-sm text-[var(--color-charcoal-light)] mt-1">Design: {item.designNotes}</p>}
                         </div>
-                        <div>
+                        <div className="md:col-span-2 flex items-start gap-3">
                           {item.images.length > 0 ? (
-                            <button
-                              onClick={() => setShowImageModal(item.images[0].driveUrl)}
-                              className="aspect-square rounded-lg overflow-hidden border border-[var(--color-border)]"
-                            >
-                              <ImageIcon className="w-full h-full object-cover" />
-                            </button>
+                            <div className="flex flex-wrap gap-2">
+                              {item.images.map((img, i) => (
+                                <ProductPhotoThumb
+                                  key={img.id || img.driveFileId || i}
+                                  image={img}
+                                  alt={`${item.name} (${i + 1})`}
+                                  size="md"
+                                />
+                              ))}
+                            </div>
                           ) : (
-                            <div className="aspect-square rounded-lg border-2 border-dashed border-[var(--color-border)] flex items-center justify-center">
-                              <ImageIcon className="w-8 h-8 text-[var(--color-border)]" />
+                            <div className="w-12 h-12 rounded-lg border-2 border-dashed border-[var(--color-border)] flex items-center justify-center shrink-0">
+                              <ImageIcon className="w-5 h-5 text-[var(--color-border)]" />
                             </div>
                           )}
-                        </div>
-                        <div>
                           <button
                             type="button"
-                            className="btn-secondary w-full"
-                            onClick={(e) => { e.stopPropagation(); toast.error('Upload not implemented'); }}
+                            className="btn-secondary text-xs px-3 py-2 shrink-0"
+                            onClick={() => {
+                              const ord = selectedOrder;
+                              setSelectedOrder(null);
+                              handleEditOrder(ord);
+                            }}
                           >
-                            <Upload className="w-4 h-4 mr-1" />
-                            Add Image
+                            <Upload className="w-3.5 h-3.5 mr-1" />
+                            Manage Photos
                           </button>
                         </div>
                       </div>
@@ -1179,7 +1240,7 @@ export default function OrdersPage() {
                 <h2 className="text-xl font-heading font-semibold text-[var(--color-charcoal)]">
                   {editingOrder ? 'Edit Order' : 'New Custom Order'}
                 </h2>
-                <button type="button" onClick={() => { setShowOrderModal(false); setEditingOrder(null); }} className="text-[var(--color-charcoal-light)] hover:text-[var(--color-error)]">
+                <button type="button" onClick={() => { resetModalPhotos([]); setShowOrderModal(false); setEditingOrder(null); }} className="text-[var(--color-charcoal-light)] hover:text-[var(--color-error)]">
                   <X className="w-6 h-6" />
                 </button>
               </div>
@@ -1240,6 +1301,15 @@ export default function OrdersPage() {
                       </div>
                     </div>
                   </div>
+                  <DrivePhotoPickerSection
+                    title="Design / Reference Photo"
+                    helperText="Take a photo with Camera or Upload from Device for design reference."
+                    existingImages={modalExistingImages}
+                    pendingPhotos={modalPendingPhotos}
+                    onExistingImagesChange={setModalExistingImages}
+                    onPendingPhotosChange={setModalPendingPhotos}
+                    showPrimaryToggle={false}
+                  />
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1350,12 +1420,16 @@ export default function OrdersPage() {
               </div>
 
               <div className="flex justify-end gap-3 border-t border-[var(--color-border)] pt-4">
-                <button type="button" disabled={saving} onClick={() => { setShowOrderModal(false); setEditingOrder(null); }} className="btn-secondary">Cancel</button>
+                <button type="button" disabled={saving} onClick={() => { resetModalPhotos([]); setShowOrderModal(false); setEditingOrder(null); }} className="btn-secondary">Cancel</button>
                 <button type="submit" disabled={saving} className="btn-primary">
                   {saving ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      {editingOrder ? 'Updating...' : 'Creating...'}
+                      {uploadingPhotoStep
+                        ? 'Uploading photo...'
+                        : editingOrder
+                          ? 'Updating...'
+                          : 'Creating...'}
                     </>
                   ) : (
                     `${editingOrder ? 'Update' : 'Create'} Order`

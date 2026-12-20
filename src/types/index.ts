@@ -18,9 +18,13 @@ export interface Branch {
   updatedAt: Date;
 }
 
+export type BillTemplateId = 'midnight_navy' | 'royal_maroon';
+
 export interface Shop {
   id: string;
   name: string;
+  tagline?: string;
+  defaultBillTemplate?: BillTemplateId;
   logoUrl?: string;
   address: string;
   phone: string;
@@ -36,6 +40,7 @@ export interface Shop {
 
 export interface BankDetails {
   bankName: string;
+  accountName?: string;
   accountNumber: string;
   ifsc: string;
   branch: string;
@@ -458,6 +463,7 @@ export interface RepairJob {
   balanceAmount: number;
   status: 'received' | 'in_repair' | 'ready' | 'delivered' | 'cancelled';
   notes?: string;
+  images?: ProductImage[];
   createdAt: Date;
   updatedAt: Date;
   createdBy: string;

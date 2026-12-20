@@ -92,7 +92,7 @@ export async function POST(request: Request) {
       const isNotFound = errText.toLowerCase().includes('not found');
       const userMessage =
         errText === 'Missing file data'
-          ? 'Download service is out of date — restart dev server / redeploy to pick up updated webhook URL'
+          ? 'Download service is out of date — restart server or redeploy'
           : errText;
       return NextResponse.json(
         { ok: false, error: userMessage },

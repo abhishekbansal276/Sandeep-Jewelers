@@ -32,7 +32,7 @@ import {
   UploadCloud,
 } from 'lucide-react';
 import { formatCurrency, formatDate, formatNumber, formatWeight, numberToWords } from '@/utils/format';
-import { BillPdfPayload, exportToExcel, getBillPDFBase64, getBillPDFBlob } from '@/utils/export';
+import { BillPdfBankDetails, BillPdfPayload, BillPdfTemplate, exportToExcel, getBillPDFBase64, getBillPDFBlob } from '@/utils/export';
 import { formatSequentialBillNumber } from '@/lib/billing-helpers';
 import { toast } from 'react-hot-toast';
 import { cn } from '@/utils/cn';
@@ -41,6 +41,8 @@ import { useConfirm } from '@/context/ConfirmContext';
 import { addDocument, fetchCollection, fetchDoc, updateDocument } from '@/lib/firestore-helpers';
 import { Customer, GoldRate, NumberSequence, Product } from '@/types';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { ProductPhotoThumb } from '@/components/products/ProductPhoto';
+import { getPrimaryProductImage, toBillItemProductImage } from '@/lib/product-photo';
 
 // Validation Schemas
 const billItemSchema = z.object({
@@ -65,6 +67,11 @@ const billItemSchema = z.object({
   discountType: z.enum(['fixed', 'percentage']),
   huid: z.string().optional(),
   description: z.string().optional(),
+  productImage: z.object({
+    fileId: z.string(),
+    fileName: z.string(),
+    mimeType: z.string().optional(),
+  }).optional(),
 }).refine((item) => item.discountType !== 'percentage' || item.discount <= 10, {
   message: 'Discount percentage cannot be greater than 10%',
   path: ['discount'],
@@ -107,6 +114,7 @@ interface SavedBillRecord {
   id: string;
   billNumber: string;
   type: 'gst_invoice' | 'rough_estimate';
+  billTemplate?: BillPdfTemplate;
   branchId: string;
   customerId: string;
   customerName: string;
@@ -207,6 +215,23 @@ export default function BillingPage() {
   const [ledgerEntries, setLedgerEntries] = useState<BillingLedgerRecord[]>([]);
   const [shopTerms, setShopTerms] = useState('');
   const [shopFooter, setShopFooter] = useState('');
+  const [shopInfo, setShopInfo] = useState<{
+    name?: string;
+    tagline?: string;
+    address?: string;
+    phone?: string;
+    bankDetails?: BillPdfBankDetails;
+  }>({});
+  const [defaultBillTemplate, setDefaultBillTemplate] = useState<BillPdfTemplate>('midnight_navy');
+  const [billTemplate, setBillTemplate] = useState<BillPdfTemplate>('midnight_navy');
+  const [pendingFinalizeData, setPendingFinalizeData] = useState<BillingFormData | null>(null);
+  const [finalizingSubmit, setFinalizingSubmit] = useState(false);
+  const [previewingTemplate, setPreviewingTemplate] = useState<BillPdfTemplate | null>(null);
+  const [templatePreviewModal, setTemplatePreviewModal] = useState<{
+    template: BillPdfTemplate;
+    url: string;
+    fileName: string;
+  } | null>(null);
 
   const [activeBillingTab, setActiveBillingTab] = useState<'create' | 'bills'>('create');
   const [billsSearchQuery, setBillsSearchQuery] = useState('');
@@ -310,7 +335,16 @@ export default function BillingPage() {
           fetchCollection<NumberSequence>('numberSequences'),
           fetchCollection<SavedBillRecord>('bills'),
           fetchCollection<BillingLedgerRecord>('customerLedger'),
-          fetchDoc<{ terms?: string; invoiceFooter?: string }>('shops', 'shop_1'),
+          fetchDoc<{
+            name?: string;
+            tagline?: string;
+            defaultBillTemplate?: BillPdfTemplate;
+            address?: string;
+            phone?: string;
+            bankDetails?: BillPdfBankDetails;
+            terms?: string;
+            invoiceFooter?: string;
+          }>('shops', 'shop_1'),
         ]);
         if (!active) return;
         savedBillsData.sort(
@@ -324,6 +358,17 @@ export default function BillingPage() {
         setLedgerEntries(ledgerData);
         setShopTerms((shopDoc?.terms || '').trim());
         setShopFooter((shopDoc?.invoiceFooter || '').trim());
+        const resolvedDefaultTpl: BillPdfTemplate =
+          shopDoc?.defaultBillTemplate === 'royal_maroon' ? 'royal_maroon' : 'midnight_navy';
+        setDefaultBillTemplate(resolvedDefaultTpl);
+        setBillTemplate((prev) => prev || resolvedDefaultTpl);
+        setShopInfo({
+          name: (shopDoc?.name || '').trim(),
+          tagline: (shopDoc?.tagline || '').trim(),
+          address: (shopDoc?.address || '').trim(),
+          phone: (shopDoc?.phone || '').trim(),
+          bankDetails: shopDoc?.bankDetails,
+        });
       } catch {
         toast.error('Failed to load billing data');
       } finally {
@@ -950,50 +995,17 @@ export default function BillingPage() {
     }
   };
 
-  // Handle Find button click (searches by name, mobile, city, PAN, or GSTIN)
+  // Handle Find button click - always open customer list modal (clearing query when switching an already selected customer)
   const handleFindCustomer = () => {
     const nameQuery = (watch('customerName') || '').trim();
     const mobileQuery = (watch('customerMobile') || '').trim();
-    const query = nameQuery || mobileQuery;
+    const isSameAsSelected =
+      selectedCustomer &&
+      (!nameQuery || nameQuery.toLowerCase() === selectedCustomer.name.trim().toLowerCase()) &&
+      (!mobileQuery || mobileQuery === selectedCustomer.mobile.trim());
 
-    if (mobileQuery) {
-      const exactMobile = customers.find((c) => c.mobile.trim() === mobileQuery);
-      if (exactMobile) {
-        selectCustomerRecord(exactMobile);
-        toast.success(`Customer selected: ${exactMobile.name}`);
-        return;
-      }
-    }
-
-    if (nameQuery) {
-      const exactName = customers.find(
-        (c) => c.name.trim().toLowerCase() === nameQuery.toLowerCase()
-      );
-      if (exactName) {
-        selectCustomerRecord(exactName);
-        toast.success(`Customer selected: ${exactName.name}`);
-        return;
-      }
-    }
-
-    if (query) {
-      const q = query.toLowerCase();
-      const matches = customers.filter(
-        (c) =>
-          c.name.toLowerCase().includes(q) ||
-          c.mobile.toLowerCase().includes(q) ||
-          (c.city && c.city.toLowerCase().includes(q)) ||
-          (c.pan && c.pan.toLowerCase().includes(q)) ||
-          (c.gstin && c.gstin.toLowerCase().includes(q))
-      );
-      if (matches.length === 1) {
-        selectCustomerRecord(matches[0]);
-        toast.success(`Customer selected: ${matches[0].name}`);
-        return;
-      }
-    }
-
-    setCustomerQuery(query);
+    setCustomerQuery(isSameAsSelected ? '' : nameQuery || mobileQuery);
+    customerPickerPagination.setCurrentPage(1);
     setShowCustomerModal(true);
   };
 
@@ -1095,11 +1107,25 @@ export default function BillingPage() {
     }))
     .filter((entry): entry is { idx: number; message: string } => Boolean(entry.message));
 
+  // Resolve product photo from saved item snapshot or matching inventory product
+  const resolveBillItemPhoto = (
+    item?: Pick<BillItemFormData, 'productImage' | 'productId' | 'productCode'>
+  ) => {
+    if (item?.productImage?.fileId) return item.productImage;
+    const prod =
+      (item?.productId ? products.find((p) => p.id === item.productId) : undefined) ||
+      (item?.productCode
+        ? products.find((p) => p.code.toLowerCase() === item.productCode!.trim().toLowerCase())
+        : undefined);
+    return getPrimaryProductImage(prod);
+  };
+
   // Handle product code search
   const handleProductSearch = (index: number, code: string) => {
     const clean = code.trim();
     if (!clean) {
       setValue(`items.${index}.productId`, '');
+      setValue(`items.${index}.productImage`, undefined);
       return;
     }
     const product =
@@ -1119,6 +1145,7 @@ export default function BillingPage() {
 
       setValue(`items.${index}.productCode`, product.code, { shouldValidate: true });
       setValue(`items.${index}.productId`, product.id);
+      setValue(`items.${index}.productImage`, toBillItemProductImage(product));
       setValue(`items.${index}.category`, matchedCategory, { shouldValidate: true });
       setValue(`items.${index}.metal`, matchedMetal, { shouldValidate: true });
       setValue(`items.${index}.purity`, matchedPurity, { shouldValidate: true });
@@ -1136,6 +1163,7 @@ export default function BillingPage() {
       }
     } else {
       setValue(`items.${index}.productId`, '');
+      setValue(`items.${index}.productImage`, undefined);
       showStockWarningToast(
         `Item #${index + 1}: Product code "${clean}" is not in stock. You can still continue billing.`
       );
@@ -1160,51 +1188,48 @@ export default function BillingPage() {
       );
       return;
     }
-    const previewExtraUdhari =
-      puraniUdhari.total > 0
-        ? Math.min(puraniUdhari.total, Math.max(0, previewRawPaidRounded - previewTotalRounded))
-        : 0;
-    const previewUpdatedPurani = Math.max(0, puraniUdhari.total - previewExtraUdhari);
-
     if (previewTotals.balanceDue > 0 && udhariRepaymentType === 'fixed_date' && !udhariFixedDate) {
       toast.error('Please select a fixed due date for remaining Udhari balance');
       return;
     }
-    const stockWarningSummary =
-      outOfStockWarnings.length > 0
-        ? `Stock Warning (${outOfStockWarnings
-            .map((w) => `Item #${w.idx + 1}: ${w.message}`)
-            .join('; ')}). `
-        : '';
 
     if (editingBill && editingBill.type !== 'rough_estimate') {
       toast.error('Only Rough Estimates can be edited');
       return;
     }
-    const ok = await askConfirm({
-      title: editingBill
-        ? outOfStockWarnings.length > 0
-          ? `Stock Warning — Update Rough Estimate #${editingBill.billNumber}?`
-          : `Confirm Update Rough Estimate #${editingBill.billNumber}`
-        : outOfStockWarnings.length > 0
-        ? `Stock Warning — Finalize ${data.billType === 'gst_invoice' ? 'GST Invoice' : 'Rough Estimate'}?`
-        : `Confirm Finalize ${data.billType === 'gst_invoice' ? 'GST Invoice' : 'Rough Estimate'}`,
-      variant: outOfStockWarnings.length > 0 ? 'warning' : 'primary',
-      message:
-        previewExtraUdhari > 0
-          ? `${stockWarningSummary}${editingBill ? 'Update' : 'Finalize & save'} this bill for ${data.customerName} (${formatCurrency(previewTotalRounded)})? Extra ${formatCurrency(previewExtraUdhari)} will be applied to Purani Udhari (Updated Purani Udhari: ${formatCurrency(previewUpdatedPurani)}).`
-          : previewTotals.balanceDue > 0
-          ? `${stockWarningSummary}${editingBill ? 'Update' : 'Finalize & save'} this bill for ${data.customerName} (${formatCurrency(previewTotals.totalAmount)})? Remaining ${formatCurrency(Math.round(previewTotals.balanceDue))} will be added to Udhari (${udhariPreview.ratePct}%${udhariRepaymentType === 'fixed_date' ? '' : '/mo'} biyaj, total payable ${formatCurrency(udhariPreview.totalPayable)}).`
-          : `${stockWarningSummary}${editingBill ? 'Update' : 'Finalize & save'} this bill for ${data.customerName} (${formatCurrency(previewTotals.totalAmount)})?`,
-      confirmLabel: editingBill
-        ? outOfStockWarnings.length > 0
-          ? 'Proceed & Update Bill'
-          : 'Save Changes'
-        : outOfStockWarnings.length > 0
-        ? 'Proceed & Finalize Bill'
-        : 'Finalize & Save Bill',
+    setPendingFinalizeData(data);
+  };
+
+  const closeTemplatePreview = () => {
+    setTemplatePreviewModal((prev) => {
+      if (prev?.url) URL.revokeObjectURL(prev.url);
+      return null;
     });
-    if (!ok) return;
+  };
+
+  const handleOpenTemplatePreview = async (tpl: BillPdfTemplate) => {
+    if (previewingTemplate) return;
+    setPreviewingTemplate(tpl);
+    setBillTemplate(tpl);
+    try {
+      const previewNumber = editingBill?.billNumber || savedBillNumber || 'PREVIEW';
+      const payload = buildCurrentBillPdfPayload(previewNumber, true, tpl);
+      const { blob, fileName } = await getBillPDFBlob(payload);
+      const url = URL.createObjectURL(blob);
+      setTemplatePreviewModal((prev) => {
+        if (prev?.url) URL.revokeObjectURL(prev.url);
+        return { template: tpl, url, fileName };
+      });
+    } catch {
+      toast.error('Unable to generate template preview');
+    } finally {
+      setPreviewingTemplate(null);
+    }
+  };
+
+  const executeFinalizeBill = async (data: BillingFormData, chosenTemplate: BillPdfTemplate) => {
+    if (finalizingSubmit) return;
+    setFinalizingSubmit(true);
     try {
       const now = new Date();
       const activeBranchId = editingBill?.branchId || branchId || branches[0]?.id || 'branch_1';
@@ -1284,7 +1309,7 @@ export default function BillingPage() {
         effectiveBillType === 'rough_estimate' ? remainingPuraniAfterExtra : 0;
 
       const uploadResult = await uploadBillPdfToArchive(
-        buildCurrentBillPdfPayload(billNumber, true),
+        buildCurrentBillPdfPayload(billNumber, true, chosenTemplate),
         billNumber,
         data.customerName
       );
@@ -1320,6 +1345,7 @@ export default function BillingPage() {
         notes: data.notes || '',
         terms: shopTerms,
         invoiceFooter: shopFooter,
+        billTemplate: chosenTemplate,
         driveFileId: uploadResult.fileId || editingBill?.driveFileId || '',
         driveFileName: uploadResult.fileName || editingBill?.driveFileName || '',
         updatedAt: now,
@@ -1936,6 +1962,7 @@ export default function BillingPage() {
         notes: data.notes || '',
         terms: shopTerms,
         invoiceFooter: shopFooter,
+        billTemplate: chosenTemplate,
         driveFileId: uploadResult.fileId || editingBill?.driveFileId || '',
         driveFileName: uploadResult.fileName || editingBill?.driveFileName || '',
         createdAt: editingBill?.createdAt || now,
@@ -1947,18 +1974,29 @@ export default function BillingPage() {
         setBillsList((prev) => [newSavedBill, ...prev]);
       }
 
+      const wasEditing = Boolean(editingBill);
       const billLabel = effectiveBillType === 'gst_invoice' ? 'GST Invoice' : 'Rough Estimate';
-      const actionVerb = editingBill ? 'updated' : 'finalized';
-      if (uploadResult.ok) {
-        toast.success(`${billLabel} #${billNumber} ${actionVerb} & archived!`);
+
+      closeTemplatePreview();
+      setPendingFinalizeData(null);
+      resetForm();
+      setBillsTypeFilter('all');
+      setBillsSearchQuery('');
+      billsPagination.setCurrentPage(1);
+      setActiveBillingTab('bills');
+
+      if (wasEditing) {
+        toast.success(`${billLabel} #${billNumber} updated!`);
       } else {
-        toast.success(`${billLabel} #${billNumber} ${actionVerb} & saved!`);
-        if (uploadResult.error) {
-          toast.error(`PDF upload failed: ${uploadResult.error}`);
-        }
+        toast.success(`${billLabel} #${billNumber} created!`);
+      }
+      if (!uploadResult.ok && uploadResult.error) {
+        toast.error(`PDF upload failed: ${uploadResult.error}`);
       }
     } catch {
       toast.error('Failed to save bill');
+    } finally {
+      setFinalizingSubmit(false);
     }
   };
 
@@ -2066,8 +2104,21 @@ export default function BillingPage() {
   const buildSavedBillPdfPayload = (saved: SavedBillRecord): BillPdfPayload => {
     const cust = customers.find((c) => c.id === saved.customerId);
     const branch = branches.find((b) => b.id === saved.branchId);
+    const bState = branch?.state || activeBranch?.state || '';
+    const bStateCode = branch?.stateCode || activeBranch?.stateCode || '';
+    const fullBranchAddr = [
+      branch?.address || activeBranch?.address || shopInfo.address,
+      branch?.city || activeBranch?.city,
+      bState,
+    ]
+      .filter(Boolean)
+      .join(', ');
     const savedItems = (saved.items || []).map((item) => {
       const calc = calculateItemTotals(item);
+      const otherAmt = (item.otherCharges || []).reduce(
+        (s, oc) => s + (Number(oc.amount) || 0),
+        0
+      );
       return {
         productCode: item.productCode,
         huid: item.huid,
@@ -2082,6 +2133,7 @@ export default function BillingPage() {
         makingAmount: calc.makingAmount,
         makingCharges: item.makingCharges,
         makingType: item.makingType,
+        otherChargesAmount: otherAmt,
         discountAmount: calc.discountAmount,
         taxableValue: calc.taxableValue,
         totalAmount: calc.totalAmount,
@@ -2089,13 +2141,22 @@ export default function BillingPage() {
     });
     return {
       billType: saved.type,
+      template: saved.billTemplate || defaultBillTemplate,
       billNumber: saved.billNumber,
       dateStr: formatDate(saved.createdAt),
       statusLabel: saved.status === 'finalized' ? 'Finalized' : saved.status,
+      shopName: shopInfo.name || branch?.name || activeBranch?.name || 'Sandeep Jewellers',
+      shopTagline: shopInfo.tagline || undefined,
       branchName: branch?.name || activeBranch?.name || 'Sandeep Jewellers',
-      branchAddress: branch?.address || activeBranch?.address,
-      branchPhone: branch?.phone || activeBranch?.phone,
+      branchAddress: fullBranchAddr || undefined,
+      branchState: bState || undefined,
+      branchStateCode: bStateCode || undefined,
+      placeOfSupply: bState
+        ? `${bState}${bStateCode ? ` (${bStateCode})` : ''}`
+        : bStateCode || undefined,
+      branchPhone: branch?.phone || activeBranch?.phone || shopInfo.phone || undefined,
       branchGstin: branch?.gstin || activeBranch?.gstin,
+      bankDetails: shopInfo.bankDetails,
       customerName: saved.customerName || cust?.name || '-',
       customerMobile: saved.customerMobile || cust?.mobile || '-',
       customerAddress: getSavedBillCustomerAddress(saved) || undefined,
@@ -2363,10 +2424,24 @@ export default function BillingPage() {
 
   const buildCurrentBillPdfPayload = (
     billNumberOverride?: string,
-    forceFinalized?: boolean
+    forceFinalized?: boolean,
+    templateOverride?: BillPdfTemplate
   ): BillPdfPayload => {
+    const bState = activeBranch?.state || '';
+    const bStateCode = activeBranch?.stateCode || '';
+    const fullBranchAddr = [
+      activeBranch?.address || shopInfo.address,
+      activeBranch?.city,
+      bState,
+    ]
+      .filter(Boolean)
+      .join(', ');
     const pdfItems = items.map((item) => {
       const calc = calculateItemTotals(item);
+      const otherAmt = (item.otherCharges || []).reduce(
+        (s, oc) => s + (Number(oc.amount) || 0),
+        0
+      );
       return {
         productCode: item.productCode,
         huid: item.huid,
@@ -2381,6 +2456,7 @@ export default function BillingPage() {
         makingAmount: calc.makingAmount,
         makingCharges: item.makingCharges,
         makingType: item.makingType,
+        otherChargesAmount: otherAmt,
         discountAmount: calc.discountAmount,
         taxableValue: calc.taxableValue,
         totalAmount: calc.totalAmount,
@@ -2404,13 +2480,22 @@ export default function BillingPage() {
 
     return {
       billType,
+      template: templateOverride || billTemplate,
       billNumber: billNumberOverride || savedBillNumber || undefined,
       dateStr: new Date().toLocaleDateString('en-IN'),
       statusLabel: forceFinalized || isFinalized ? 'Finalized' : 'Draft',
+      shopName: shopInfo.name || activeBranch?.name || 'Sandeep Jewellers',
+      shopTagline: shopInfo.tagline || undefined,
       branchName: activeBranch?.name || 'Sandeep Jewellers',
-      branchAddress: activeBranch?.address,
-      branchPhone: activeBranch?.phone,
+      branchAddress: fullBranchAddr || undefined,
+      branchState: bState || undefined,
+      branchStateCode: bStateCode || undefined,
+      placeOfSupply: bState
+        ? `${bState}${bStateCode ? ` (${bStateCode})` : ''}`
+        : bStateCode || undefined,
+      branchPhone: activeBranch?.phone || shopInfo.phone || undefined,
       branchGstin: activeBranch?.gstin,
+      bankDetails: shopInfo.bankDetails,
       customerName: customerNameVal,
       customerMobile: customerMobileVal,
       customerAddress: customerAddressVal,
@@ -2442,6 +2527,7 @@ export default function BillingPage() {
   const resetForm = () => {
     reset({
       billType,
+      customerId: '',
       customerName: '',
       customerMobile: '',
       customerAddress: '',
@@ -2449,6 +2535,7 @@ export default function BillingPage() {
       customerGstin: '',
       items: [{
         productCode: '',
+        productId: '',
         category: '',
         metal: '',
         purity: '',
@@ -2461,6 +2548,9 @@ export default function BillingPage() {
         otherCharges: [],
         discount: 0,
         discountType: 'fixed',
+        huid: '',
+        description: '',
+        productImage: undefined,
       }],
       payments: [],
       hallmarkCharges: 0,
@@ -2471,11 +2561,15 @@ export default function BillingPage() {
     });
     setSelectedCustomer(null);
     setEditingBill(null);
+    setBillTemplate(defaultBillTemplate);
     setIsFinalized(false);
     setSavedBillNumber('');
+    setCustomerQuery('');
+    setProductQuery('');
     setUdhariInterestRate(0);
     setUdhariRepaymentType('fixed_date');
     setUdhariMonths(3);
+    setUdhariFixedDate(new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]);
   };
 
   const handleStartEditRoughBill = (bill: SavedBillRecord) => {
@@ -2509,6 +2603,7 @@ export default function BillingPage() {
             discountType: it.discountType || 'fixed',
             huid: it.huid || '',
             description: it.description || '',
+            ...(it.productImage ? { productImage: it.productImage } : {}),
           }))
         : [
             {
@@ -2581,6 +2676,7 @@ export default function BillingPage() {
     );
 
     setBillType('rough_estimate');
+    setBillTemplate(bill.billTemplate || defaultBillTemplate);
     setEditingBill(bill);
     setSelectedCustomer(cust || null);
     setIsFinalized(false);
@@ -2657,42 +2753,61 @@ export default function BillingPage() {
                 </button>
               </div>
             )}
-            {activeBillingTab === 'create' && !editingBill && (
-              <div className="inline-flex flex-wrap items-center gap-2 bg-white p-1.5 rounded-lg border border-[var(--color-border)]">
-                <label
-                  className={cn(
-                    'flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium cursor-pointer transition-colors',
-                    billType === 'gst_invoice'
-                      ? 'bg-[var(--color-champagne)] text-[var(--color-antique-gold)]'
-                      : 'text-[var(--color-charcoal-light)]'
-                  )}
-                >
-                  <input
-                    type="radio"
-                    value="gst_invoice"
-                    checked={billType === 'gst_invoice'}
-                    onChange={() => { setBillType('gst_invoice'); setValue('billType', 'gst_invoice'); }}
-                    className="sr-only"
-                  />
-                  GST Invoice
-                </label>
-                <label
-                  className={cn(
-                    'flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium cursor-pointer transition-colors',
-                    billType === 'rough_estimate'
-                      ? 'bg-[var(--color-champagne)] text-[var(--color-antique-gold)]'
-                      : 'text-[var(--color-charcoal-light)]'
-                  )}
-                >
-                  <input
-                    type="radio"
-                    value="rough_estimate"
-                    checked={billType === 'rough_estimate'}
-                    onChange={() => { setBillType('rough_estimate'); setValue('billType', 'rough_estimate'); }}
-                    className="sr-only"
-                  />
-                  Rough Estimate
-                </label>
+            {activeBillingTab === 'create' && (
+              <div className="flex flex-wrap items-center gap-2">
+                {!editingBill && (
+                  <div className="inline-flex flex-wrap items-center gap-2 bg-white p-1.5 rounded-lg border border-[var(--color-border)]">
+                    <label
+                      className={cn(
+                        'flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium cursor-pointer transition-colors',
+                        billType === 'gst_invoice'
+                          ? 'bg-[var(--color-champagne)] text-[var(--color-antique-gold)]'
+                          : 'text-[var(--color-charcoal-light)]'
+                      )}
+                    >
+                      <input
+                        type="radio"
+                        value="gst_invoice"
+                        checked={billType === 'gst_invoice'}
+                        onChange={() => { setBillType('gst_invoice'); setValue('billType', 'gst_invoice'); }}
+                        className="sr-only"
+                      />
+                      GST Invoice
+                    </label>
+                    <label
+                      className={cn(
+                        'flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium cursor-pointer transition-colors',
+                        billType === 'rough_estimate'
+                          ? 'bg-[var(--color-champagne)] text-[var(--color-antique-gold)]'
+                          : 'text-[var(--color-charcoal-light)]'
+                      )}
+                    >
+                      <input
+                        type="radio"
+                        value="rough_estimate"
+                        checked={billType === 'rough_estimate'}
+                        onChange={() => { setBillType('rough_estimate'); setValue('billType', 'rough_estimate'); }}
+                        className="sr-only"
+                      />
+                      Rough Estimate
+                    </label>
+                  </div>
+                )}
+
+                <div className="inline-flex items-center gap-2 bg-white px-2.5 py-1.5 rounded-lg border border-[var(--color-border)]">
+                  <span className="text-xs font-medium text-[var(--color-charcoal-light)] whitespace-nowrap">
+                    Bill Template:
+                  </span>
+                  <select
+                    value={billTemplate}
+                    onChange={(e) => setBillTemplate(e.target.value as BillPdfTemplate)}
+                    className="text-sm font-medium text-[var(--color-charcoal)] bg-transparent focus:outline-none cursor-pointer"
+                    aria-label="Select Bill PDF Template"
+                  >
+                    <option value="midnight_navy">Midnight Navy</option>
+                    <option value="royal_maroon">Royal Maroon</option>
+                  </select>
+                </div>
               </div>
             )}
           </div>
@@ -3152,7 +3267,15 @@ export default function BillingPage() {
                 return (
                   <div key={field.id} className="p-4 space-y-4">
                     <div className="flex items-center justify-between">
-                      <span className="badge-primary">Item #{index + 1}</span>
+                      <div className="flex items-center gap-2">
+                        <span className="badge-primary">Item #{index + 1}</span>
+                        <ProductPhotoThumb
+                          image={resolveBillItemPhoto(item)}
+                          alt={item?.productCode || item?.category || `Item ${index + 1}`}
+                          size="xs"
+                          showEmptyPlaceholder={false}
+                        />
+                      </div>
                       <div className="flex items-center gap-3">
                         {itemTotals && (
                           <span className="text-sm font-semibold text-[var(--color-primary)]">
@@ -3181,6 +3304,7 @@ export default function BillingPage() {
                               setValue(`items.${index}.productCode`, e.target.value);
                               if (!e.target.value.trim()) {
                                 setValue(`items.${index}.productId`, '');
+                                setValue(`items.${index}.productImage`, undefined);
                               }
                             }}
                             onBlur={(e) => handleProductSearch(index, e.target.value)}
@@ -3413,6 +3537,12 @@ export default function BillingPage() {
                           rules={{ required: false }}
                           render={({ field }) => (
                             <div className="flex items-center gap-1.5">
+                              <ProductPhotoThumb
+                                image={resolveBillItemPhoto(items[index])}
+                                alt={items[index]?.productCode || items[index]?.category || `Item ${index + 1}`}
+                                size="xs"
+                                showEmptyPlaceholder={false}
+                              />
                               <input
                                 {...field}
                                 value={field.value ?? ''}
@@ -3420,6 +3550,7 @@ export default function BillingPage() {
                                   field.onChange(e.target.value);
                                   if (!e.target.value.trim()) {
                                     setValue(`items.${index}.productId`, '');
+                                    setValue(`items.${index}.productImage`, undefined);
                                   }
                                 }}
                                 className="input text-sm flex-1 min-w-[100px] !px-2.5 !py-1.5"
@@ -3775,17 +3906,27 @@ export default function BillingPage() {
                           <tr key={idx}>
                             <td className="font-medium">{idx + 1}</td>
                             <td>
-                              <div className="font-medium text-[var(--color-charcoal)]">
-                                {item.category || 'Unspecified'}{' '}
-                                {(item.metal || item.purity) && (
-                                  <span className="text-xs font-normal text-[var(--color-charcoal-light)]">
-                                    ({[item.metal, item.purity].filter(Boolean).join(' ')})
-                                  </span>
-                                )}
-                              </div>
-                              <div className="text-xs text-[var(--color-charcoal-light)]">
-                                {item.productCode ? `Code: ${item.productCode}` : 'Custom item'}
-                                {item.huid ? ` • HUID: ${item.huid}` : ''}
+                              <div className="flex items-center gap-2.5">
+                                <ProductPhotoThumb
+                                  image={resolveBillItemPhoto(item)}
+                                  alt={item.productCode || item.category || `Item ${idx + 1}`}
+                                  size="sm"
+                                  showEmptyPlaceholder={false}
+                                />
+                                <div>
+                                  <div className="font-medium text-[var(--color-charcoal)]">
+                                    {item.category || 'Unspecified'}{' '}
+                                    {(item.metal || item.purity) && (
+                                      <span className="text-xs font-normal text-[var(--color-charcoal-light)]">
+                                        ({[item.metal, item.purity].filter(Boolean).join(' ')})
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-xs text-[var(--color-charcoal-light)]">
+                                    {item.productCode ? `Code: ${item.productCode}` : 'Custom item'}
+                                    {item.huid ? ` • HUID: ${item.huid}` : ''}
+                                  </div>
+                                </div>
                               </div>
                             </td>
                             <td className="text-right text-xs tabular-nums whitespace-nowrap">
@@ -4547,14 +4688,24 @@ export default function BillingPage() {
                         <tr key={idx}>
                           <td>{idx + 1}</td>
                           <td>
-                            <div className="font-medium text-[var(--color-charcoal)]">
-                              {item.category} ({[item.metal, item.purity].filter(Boolean).join(' ')})
-                            </div>
-                            {item.productCode && (
-                              <div className="text-xs text-[var(--color-charcoal-light)] font-mono">
-                                {item.productCode}
+                            <div className="flex items-center gap-2.5">
+                              <ProductPhotoThumb
+                                image={resolveBillItemPhoto(item)}
+                                alt={item.productCode || item.category || `Item ${idx + 1}`}
+                                size="sm"
+                                showEmptyPlaceholder={false}
+                              />
+                              <div>
+                                <div className="font-medium text-[var(--color-charcoal)]">
+                                  {item.category} ({[item.metal, item.purity].filter(Boolean).join(' ')})
+                                </div>
+                                {item.productCode && (
+                                  <div className="text-xs text-[var(--color-charcoal-light)] font-mono">
+                                    {item.productCode}
+                                  </div>
+                                )}
                               </div>
-                            )}
+                            </div>
                           </td>
                           <td className="text-right tabular-nums">{formatWeight(calc.netWeight)}</td>
                           <td className="text-right tabular-nums">{formatCurrency(item.rate || 0)}</td>
@@ -4747,7 +4898,10 @@ export default function BillingPage() {
                   type="search"
                   autoFocus
                   value={customerQuery}
-                  onChange={(e) => setCustomerQuery(e.target.value)}
+                  onChange={(e) => {
+                    setCustomerQuery(e.target.value);
+                    customerPickerPagination.setCurrentPage(1);
+                  }}
                   placeholder="Search by name, mobile, city, PAN, or GSTIN..."
                   className="input pl-10"
                 />
@@ -4837,26 +4991,42 @@ export default function BillingPage() {
             </div>
             <div className="overflow-y-auto p-4 space-y-2">
               {productPickerPagination.paginatedItems.map((p) => (
-                  <button
+                  <div
                     key={p.id}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     onClick={() => {
                       handleProductSearch(showProductModal, p.code);
                       setShowProductModal(-1);
                       setProductQuery('');
                     }}
-                    className="w-full text-left p-3 rounded-lg border border-[var(--color-border)] hover:bg-[var(--color-ivory)] flex items-center justify-between gap-4"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleProductSearch(showProductModal, p.code);
+                        setShowProductModal(-1);
+                        setProductQuery('');
+                      }
+                    }}
+                    className="w-full text-left p-3 rounded-lg border border-[var(--color-border)] hover:bg-[var(--color-ivory)] flex items-center justify-between gap-4 cursor-pointer transition-colors"
                   >
-                    <div>
-                      <p className="font-medium text-[var(--color-charcoal)]">
-                        {p.code} — {p.name}
-                      </p>
-                      <p className="text-xs text-[var(--color-charcoal-light)]">
-                        {p.category} • {p.metal.toUpperCase()} {p.purity} • Net {formatWeight(p.netWeight)}
-                      </p>
+                    <div className="flex items-center gap-3 min-w-0">
+                      <ProductPhotoThumb
+                        image={getPrimaryProductImage(p)}
+                        alt={`${p.code} - ${p.name}`}
+                        size="md"
+                      />
+                      <div className="min-w-0">
+                        <p className="font-medium text-[var(--color-charcoal)] truncate">
+                          {p.code} — {p.name}
+                        </p>
+                        <p className="text-xs text-[var(--color-charcoal-light)]">
+                          {p.category} • {p.metal.toUpperCase()} {p.purity} • Net {formatWeight(p.netWeight)}
+                        </p>
+                      </div>
                     </div>
                     <span className="badge-primary flex-shrink-0">{p.status}</span>
-                  </button>
+                  </div>
                 ))}
             </div>
             <Pagination
@@ -4870,6 +5040,362 @@ export default function BillingPage() {
           </div>
         </div>
       )}
+      {/* Finalize Bill — Select Template & Preview Modal */}
+      {pendingFinalizeData && (() => {
+        const confirmTotals = calculateBillTotals();
+        const confirmTotalRounded = Math.round(confirmTotals.totalAmount);
+        const confirmRawPaidRounded = Math.round(confirmTotals.rawPaidTotal);
+        const confirmExtraUdhari =
+          puraniUdhari.total > 0
+            ? Math.min(puraniUdhari.total, Math.max(0, confirmRawPaidRounded - confirmTotalRounded))
+            : 0;
+        const confirmUpdatedPurani = Math.max(0, puraniUdhari.total - confirmExtraUdhari);
+        const isRoughEdit = Boolean(editingBill);
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3 sm:p-4">
+            <div className="bg-white rounded-xl shadow-[var(--shadow-strong)] max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+              <div className="flex items-center justify-between border-b border-[var(--color-border)] px-5 py-4 shrink-0">
+                <div>
+                  <h2 className="text-lg sm:text-xl font-heading font-semibold text-[var(--color-charcoal)]">
+                    {isRoughEdit
+                      ? `Select Template & Update #${editingBill?.billNumber}`
+                      : `Select Bill Template & Finalize`}
+                  </h2>
+                  <p className="text-xs text-[var(--color-charcoal-light)] mt-0.5">
+                    {pendingFinalizeData.billType === 'gst_invoice' ? 'GST Tax Invoice' : 'Rough Estimate'} •{' '}
+                    {pendingFinalizeData.customerName} ({formatCurrency(confirmTotalRounded)})
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={finalizingSubmit}
+                  onClick={() => {
+                    closeTemplatePreview();
+                    setPendingFinalizeData(null);
+                  }}
+                  className="text-[var(--color-charcoal-light)] hover:text-[var(--color-error)] p-1"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="px-5 py-4 overflow-y-auto space-y-4 flex-1 min-h-0">
+                {outOfStockWarnings.length > 0 && (
+                  <div className="rounded-lg border border-orange-300 bg-orange-50 px-3.5 py-2.5 text-xs text-orange-900 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-semibold">Stock Warning</p>
+                      <p>
+                        {outOfStockWarnings.map((w) => `Item #${w.idx + 1}: ${w.message}`).join(' • ')}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-ivory)]/60 p-3 text-xs">
+                  <div>
+                    <span className="text-[var(--color-charcoal-light)]">Total Amount</span>
+                    <p className="text-sm font-bold text-[var(--color-charcoal)] tabular-nums">
+                      {formatCurrency(confirmTotalRounded)}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-[var(--color-charcoal-light)]">Paid Now</span>
+                    <p className="text-sm font-bold text-[var(--color-success)] tabular-nums">
+                      {formatCurrency(confirmRawPaidRounded)}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-[var(--color-charcoal-light)]">
+                      {confirmExtraUdhari > 0 ? 'Updated Purani Udhari' : 'Balance / Udhari'}
+                    </span>
+                    <p className="text-sm font-bold text-[var(--color-primary)] tabular-nums">
+                      {confirmExtraUdhari > 0
+                        ? formatCurrency(confirmUpdatedPurani)
+                        : confirmTotals.balanceDue > 0
+                        ? `${formatCurrency(Math.round(confirmTotals.balanceDue))} (${udhariPreview.ratePct}%${udhariRepaymentType === 'fixed_date' ? '' : '/mo'})`
+                        : formatCurrency(0)}
+                    </p>
+                  </div>
+                </div>
+
+                <div>
+                  <p className="text-sm font-semibold text-[var(--color-charcoal)] mb-2.5">
+                    Choose which template to generate this bill in:
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {/* Option 1: Midnight Navy & Gold */}
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setBillTemplate('midnight_navy')}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setBillTemplate('midnight_navy');
+                        }
+                      }}
+                      className={cn(
+                        'rounded-xl border-2 p-3 text-left transition-all cursor-pointer flex flex-col gap-2.5',
+                        billTemplate === 'midnight_navy'
+                          ? 'border-[#13203B] bg-[#13203B]/[0.03] shadow-sm'
+                          : 'border-[var(--color-border)] hover:border-[#13203B]/50'
+                      )}
+                    >
+                      <div className="rounded-lg border border-slate-300 bg-white overflow-hidden shadow-xs">
+                        <div className="bg-[#13203B] px-2.5 py-2 border-b-2 border-[#C99A3B] flex items-center justify-between">
+                          <div>
+                            <div className="h-1 w-14 bg-[#C99A3B] rounded-full mb-1" />
+                            <div className="h-2 w-20 bg-white rounded-sm" />
+                          </div>
+                          <div className="text-[9px] font-bold text-[#C99A3B] tracking-wide">
+                            TAX INVOICE
+                          </div>
+                        </div>
+                        <div className="p-2 space-y-1.5">
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <div className="h-4 rounded bg-slate-100 border border-slate-200" />
+                            <div className="h-4 rounded bg-slate-100 border border-slate-200" />
+                          </div>
+                          <div className="h-2 rounded-sm bg-[#13203B]" />
+                          <div className="h-3 rounded-sm bg-slate-50 border border-slate-200" />
+                          <div className="flex justify-end">
+                            <div className="h-2.5 w-16 rounded-sm bg-[#13203B]" />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <p className="font-semibold text-sm text-[var(--color-charcoal)]">
+                            Midnight Navy &amp; Gold
+                          </p>
+                          <p className="text-[11px] text-[var(--color-charcoal-light)]">
+                            Dark navy header, gold accents
+                          </p>
+                        </div>
+                        {billTemplate === 'midnight_navy' && (
+                          <CheckCircle className="w-5 h-5 text-[#13203B] shrink-0" />
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={previewingTemplate !== null}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleOpenTemplatePreview('midnight_navy');
+                        }}
+                        className="btn-secondary text-xs py-1.5 w-full justify-center"
+                      >
+                        {previewingTemplate === 'midnight_navy' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Eye className="w-3.5 h-3.5" />
+                        )}
+                        Preview Bill PDF
+                      </button>
+                    </div>
+
+                    {/* Option 2: Royal Maroon & Ivory */}
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setBillTemplate('royal_maroon')}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setBillTemplate('royal_maroon');
+                        }
+                      }}
+                      className={cn(
+                        'rounded-xl border-2 p-3 text-left transition-all cursor-pointer flex flex-col gap-2.5',
+                        billTemplate === 'royal_maroon'
+                          ? 'border-[#6B1222] bg-[#6B1222]/[0.03] shadow-sm'
+                          : 'border-[var(--color-border)] hover:border-[#6B1222]/50'
+                      )}
+                    >
+                      <div className="rounded-lg border-2 border-[#6B1222] bg-[#FFFDF7] p-1 shadow-xs">
+                        <div className="border border-[#B8862E] overflow-hidden">
+                          <div className="bg-[#6B1222] px-2 py-0.5 flex items-center justify-between text-[7px] font-bold text-white">
+                            <span>BIS HALLMARKED</span>
+                            <span>INVOICE</span>
+                          </div>
+                          <div className="py-1.5 px-2 text-center border-b border-[#B8862E]/40">
+                            <div className="h-1 w-14 bg-[#B8862E] rounded-full mx-auto mb-1" />
+                            <div className="h-2 w-24 bg-[#6B1222] rounded-sm mx-auto" />
+                          </div>
+                          <div className="p-1.5 space-y-1">
+                            <div className="h-2 rounded-sm bg-[#6B1222]" />
+                            <div className="h-3 rounded-sm bg-[#FAF4E8] border border-[#CEB288]" />
+                            <div className="flex justify-end">
+                              <div className="h-2.5 w-16 rounded-sm bg-[#6B1222]" />
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <p className="font-semibold text-sm text-[var(--color-charcoal)]">
+                            Royal Maroon &amp; Ivory
+                          </p>
+                          <p className="text-[11px] text-[var(--color-charcoal-light)]">
+                            Double border, maroon &amp; cream
+                          </p>
+                        </div>
+                        {billTemplate === 'royal_maroon' && (
+                          <CheckCircle className="w-5 h-5 text-[#6B1222] shrink-0" />
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={previewingTemplate !== null}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleOpenTemplatePreview('royal_maroon');
+                        }}
+                        className="btn-secondary text-xs py-1.5 w-full justify-center"
+                      >
+                        {previewingTemplate === 'royal_maroon' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Eye className="w-3.5 h-3.5" />
+                        )}
+                        Preview Bill PDF
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-3 border-t border-[var(--color-border)] bg-[var(--color-ivory)]/60 px-5 py-3.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={finalizingSubmit}
+                  onClick={() => {
+                    closeTemplatePreview();
+                    setPendingFinalizeData(null);
+                  }}
+                  className="btn-secondary"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={finalizingSubmit}
+                  onClick={() => executeFinalizeBill(pendingFinalizeData, billTemplate)}
+                  className={cn(
+                    'btn-primary',
+                    outOfStockWarnings.length > 0 && 'bg-amber-600 hover:bg-amber-700'
+                  )}
+                >
+                  {finalizingSubmit ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      {isRoughEdit ? 'Updating Bill...' : 'Finalizing Bill...'}
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle className="w-4 h-4" />
+                      {isRoughEdit ? 'Confirm & Update Bill' : 'Confirm & Finalize Bill'}
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Live PDF Template Preview Modal */}
+      {templatePreviewModal && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-3 sm:p-5"
+          onClick={closeTemplatePreview}
+        >
+          <div
+            className="bg-white rounded-xl shadow-[var(--shadow-strong)] max-w-4xl w-full h-[90vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[var(--color-border)] shrink-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="font-heading font-semibold text-[var(--color-charcoal)]">
+                  Bill Template Preview
+                </h3>
+                <div className="inline-flex rounded-lg border border-[var(--color-border)] bg-[var(--color-ivory)] p-0.5">
+                  <button
+                    type="button"
+                    disabled={previewingTemplate !== null}
+                    onClick={() => handleOpenTemplatePreview('midnight_navy')}
+                    className={cn(
+                      'px-2.5 py-1 rounded-md text-xs font-medium transition-colors',
+                      templatePreviewModal.template === 'midnight_navy'
+                        ? 'bg-[#13203B] text-white'
+                        : 'text-[var(--color-charcoal-light)] hover:text-[var(--color-charcoal)]'
+                    )}
+                  >
+                    Midnight Navy
+                  </button>
+                  <button
+                    type="button"
+                    disabled={previewingTemplate !== null}
+                    onClick={() => handleOpenTemplatePreview('royal_maroon')}
+                    className={cn(
+                      'px-2.5 py-1 rounded-md text-xs font-medium transition-colors',
+                      templatePreviewModal.template === 'royal_maroon'
+                        ? 'bg-[#6B1222] text-white'
+                        : 'text-[var(--color-charcoal-light)] hover:text-[var(--color-charcoal)]'
+                    )}
+                  >
+                    Royal Maroon
+                  </button>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <a
+                  href={templatePreviewModal.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn-secondary text-xs px-2.5 py-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Open PDF
+                </a>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBillTemplate(templatePreviewModal.template);
+                    closeTemplatePreview();
+                  }}
+                  className="btn-primary text-xs px-3 py-1.5"
+                >
+                  <CheckCircle className="w-3.5 h-3.5" />
+                  Use This Template
+                </button>
+                <button
+                  type="button"
+                  onClick={closeTemplatePreview}
+                  className="btn-ghost p-1"
+                  aria-label="Close preview"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 min-h-0 bg-slate-100">
+              <iframe
+                src={templatePreviewModal.url}
+                title="Bill Template PDF Preview"
+                className="w-full h-full border-0"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* New Customer Modal */}
       {showNewCustomerModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-4">

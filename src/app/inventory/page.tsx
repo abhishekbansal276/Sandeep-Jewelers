@@ -10,7 +10,6 @@ import {
   Eye,
   Edit,
   Trash2,
-  Image as ImageIcon,
   Package,
   Truck,
   AlertTriangle,
@@ -28,12 +27,19 @@ import { formatCurrency, formatDate, formatWeight } from '@/utils/format';
 import { exportToExcel } from '@/utils/export';
 import { toast } from 'react-hot-toast';
 import { cn } from '@/utils/cn';
-import { Karigar, Product, StockMovement } from '@/types';
+import { Karigar, Product, ProductImage, StockMovement } from '@/types';
 import { useAuth } from '@/context/AuthContext';
 import { useConfirm } from '@/context/ConfirmContext';
 import { addDocument, deleteDocument, fetchCollection, updateDocument } from '@/lib/firestore-helpers';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
 import { KarigarFormModal } from '@/components/karigars/KarigarFormModal';
+import { ProductPhotoThumb } from '@/components/products/ProductPhoto';
+import { DrivePhotoPickerSection } from '@/components/products/PhotoUploadControl';
+import {
+  PendingPhotoItem,
+  getPrimaryProductImage,
+  uploadPendingPhotosToDrive,
+} from '@/lib/product-photo';
 
 const CATEGORIES = ['Ring', 'Chain', 'Necklace', 'Earrings', 'Bracelet', 'Bangle', 'Pendant', 'Anklet', 'Coin', 'Other'];
 const METALS = ['Gold', 'Silver', 'Platinum', 'Diamond', 'Other'];
@@ -61,7 +67,7 @@ interface ProductFormValues {
 }
 
 export default function InventoryPage() {
-  const { dataReady, user, branches, branchId } = useAuth();
+  const { dataReady, user, firebaseUser, branches, branchId } = useAuth();
   const { confirm } = useConfirm();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -89,6 +95,9 @@ export default function InventoryPage() {
   const [showKarigarModal, setShowKarigarModal] = useState(false);
   const [editingKarigar, setEditingKarigar] = useState<Karigar | null>(null);
   const [selectCreatedSupplierOnSave, setSelectCreatedSupplierOnSave] = useState(false);
+  const [modalExistingImages, setModalExistingImages] = useState<ProductImage[]>([]);
+  const [modalPendingPhotos, setModalPendingPhotos] = useState<PendingPhotoItem[]>([]);
+  const [uploadingPhotoStep, setUploadingPhotoStep] = useState(false);
 
   const {
     register,
@@ -202,6 +211,14 @@ export default function InventoryPage() {
     setShowFindProductModal(true);
   };
 
+  const resetModalPhotos = (existing: ProductImage[] = []) => {
+    setModalExistingImages(existing);
+    setModalPendingPhotos((prev) => {
+      prev.forEach((item) => URL.revokeObjectURL(item.previewUrl));
+      return [];
+    });
+  };
+
   const handleCopyFromProduct = (product: Product) => {
     setEditingProduct(null);
     const defaultBranch = branchId || branches[0]?.id || product.currentBranchId || 'branch_1';
@@ -227,6 +244,7 @@ export default function InventoryPage() {
       status: 'available',
       currentBranchId: defaultBranch,
     });
+    resetModalPhotos(product.images || []);
     setShowFindProductModal(false);
     toast.success(`Copied details from ${product.code}. Enter a new Product Code.`);
   };
@@ -259,6 +277,7 @@ export default function InventoryPage() {
       status: 'available',
       currentBranchId: defaultBranch,
     });
+    resetModalPhotos([]);
     setShowProductModal(true);
   };
 
@@ -283,6 +302,7 @@ export default function InventoryPage() {
       status: product.status,
       currentBranchId: product.currentBranchId,
     });
+    resetModalPhotos(product.images || []);
     setShowProductModal(true);
   };
 
@@ -323,6 +343,27 @@ export default function InventoryPage() {
     if (!ok) return;
     setSaving(true);
     try {
+      let combinedImages = [...modalExistingImages];
+      if (modalPendingPhotos.length > 0) {
+        setUploadingPhotoStep(true);
+        try {
+          combinedImages = await uploadPendingPhotosToDrive({
+            firebaseUser,
+            existingImages: modalExistingImages,
+            pendingPhotos: modalPendingPhotos,
+            code: data.code,
+            filePrefix: 'PRODUCT',
+          });
+        } catch (photoErr) {
+          const msg = photoErr instanceof Error ? photoErr.message : 'Photo upload failed';
+          toast.error(`Photo upload failed: ${msg}`);
+          setUploadingPhotoStep(false);
+          setSaving(false);
+          return;
+        }
+        setUploadingPhotoStep(false);
+      }
+
       const grossWeight = Number(data.grossWeight) || 0;
       const stoneWeight = Number(data.stoneWeight || 0);
       const netWeight =
@@ -350,6 +391,7 @@ export default function InventoryPage() {
         sourceBranchId: data.sourceBranchId,
         currentBranchId: data.currentBranchId,
         status: data.status,
+        images: combinedImages,
         updatedAt: now,
       };
 
@@ -359,7 +401,6 @@ export default function InventoryPage() {
       } else {
         const newId = await addDocument('products', {
           ...payload,
-          images: [],
           createdAt: now,
           createdBy: user?.uid || '',
         });
@@ -377,12 +418,14 @@ export default function InventoryPage() {
         toast.success('Product added!');
       }
 
+      resetModalPhotos([]);
       setShowProductModal(false);
       setEditingProduct(null);
       await loadData();
     } catch {
       toast.error('Failed to save product');
     } finally {
+      setUploadingPhotoStep(false);
       setSaving(false);
     }
   };
@@ -727,6 +770,7 @@ export default function InventoryPage() {
                         <thead className="sticky top-0 z-10">
                           <tr>
                             <th className="w-10">#</th>
+                            <th className="w-16">Photo</th>
                             <th className="w-28">Code</th>
                             <th>Name</th>
                             <th>Category</th>
@@ -745,6 +789,13 @@ export default function InventoryPage() {
                             <tr key={product.id}>
                               <td className="font-medium">
                                 {(productsPagination.currentPage - 1) * productsPagination.pageSize + index + 1}
+                              </td>
+                              <td>
+                                <ProductPhotoThumb
+                                  image={getPrimaryProductImage(product)}
+                                  alt={`${product.code} - ${product.name}`}
+                                  size="sm"
+                                />
                               </td>
                               <td className="font-mono text-sm font-medium">{product.code}</td>
                               <td className="font-medium text-[var(--color-charcoal)]">{product.name}</td>
@@ -841,8 +892,18 @@ export default function InventoryPage() {
                             <tr key={movement.id}>
                               <td>{formatDate(movement.createdAt)}</td>
                               <td>
-                                <p className="font-medium">{prod?.name || movement.productId}</p>
-                                <p className="text-xs text-[var(--color-charcoal-light)]">{prod?.code || ''}</p>
+                                <div className="flex items-center gap-2">
+                                  <ProductPhotoThumb
+                                    image={getPrimaryProductImage(prod)}
+                                    alt={prod?.name || movement.productId}
+                                    size="xs"
+                                    showEmptyPlaceholder={false}
+                                  />
+                                  <div>
+                                    <p className="font-medium">{prod?.name || movement.productId}</p>
+                                    <p className="text-xs text-[var(--color-charcoal-light)]">{prod?.code || ''}</p>
+                                  </div>
+                                </div>
                               </td>
                               <td>
                                 <span className="badge-primary">{movement.type}</span>
@@ -1013,6 +1074,46 @@ export default function InventoryPage() {
                 <p className="font-semibold">{formatCurrency(selectedProduct.purchaseValue)}</p>
               </div>
             </div>
+            <div className="border-t border-[var(--color-border)] pt-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-semibold uppercase tracking-wide text-[var(--color-charcoal-light)]">
+                  Product Photos
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = selectedProduct;
+                    setSelectedProduct(null);
+                    handleEditProduct(target);
+                  }}
+                  className="text-xs font-medium text-[var(--color-antique-gold)] hover:underline"
+                >
+                  + Add / Manage Photos
+                </button>
+              </div>
+              {selectedProduct.images && selectedProduct.images.length > 0 ? (
+                <div className="flex flex-wrap gap-3">
+                  {selectedProduct.images.map((img, i) => (
+                    <div key={img.id || img.driveFileId || i} className="relative">
+                      <ProductPhotoThumb
+                        image={img}
+                        alt={`${selectedProduct.code} - ${selectedProduct.name} (${i + 1})`}
+                        size="lg"
+                      />
+                      {img.isPrimary && (
+                        <span className="mt-1 block text-[10px] text-center font-medium text-[var(--color-antique-gold)]">
+                          Primary
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-[var(--color-charcoal-light)]">
+                  No photo uploaded for this product.
+                </p>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -1100,6 +1201,7 @@ export default function InventoryPage() {
                 <button
                   type="button"
                   onClick={() => {
+                    resetModalPhotos([]);
                     setShowProductModal(false);
                     setEditingProduct(null);
                   }}
@@ -1320,6 +1422,18 @@ export default function InventoryPage() {
                     ))}
                   </select>
                 </div>
+
+                {/* Optional Product Photos (Google Drive) */}
+                <div className="sm:col-span-2">
+                  <DrivePhotoPickerSection
+                    title="Product Photo"
+                    helperText="Take a photo with Camera or Upload from Device. Shown in Inventory, Product Search, and Billing."
+                    existingImages={modalExistingImages}
+                    pendingPhotos={modalPendingPhotos}
+                    onExistingImagesChange={setModalExistingImages}
+                    onPendingPhotosChange={setModalPendingPhotos}
+                  />
+                </div>
               </div>
 
               <div className="flex justify-end gap-3 border-t border-[var(--color-border)] pt-4">
@@ -1327,6 +1441,7 @@ export default function InventoryPage() {
                   type="button"
                   disabled={saving}
                   onClick={() => {
+                    resetModalPhotos([]);
                     setShowProductModal(false);
                     setEditingProduct(null);
                   }}
@@ -1338,7 +1453,11 @@ export default function InventoryPage() {
                   {saving ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      {editingProduct ? 'Updating...' : 'Creating...'}
+                      {uploadingPhotoStep
+                        ? 'Uploading photo...'
+                        : editingProduct
+                          ? 'Updating...'
+                          : 'Creating...'}
                     </>
                   ) : editingProduct ? (
                     'Update Product'
@@ -1400,31 +1519,38 @@ export default function InventoryPage() {
                     key={p.id}
                     className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                   >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-mono text-xs font-semibold text-[var(--color-gold-dark)]">
-                          {p.code}
-                        </span>
-                        <span className="font-medium text-sm text-[var(--color-charcoal)] truncate">
-                          {p.name}
-                        </span>
-                        <span
-                          className={cn(
-                            'badge text-[10px] capitalize',
-                            p.status === 'available'
-                              ? 'badge-success'
-                              : p.status === 'sold'
-                                ? 'badge-error'
-                                : 'badge-warning'
-                          )}
-                        >
-                          {p.status}
-                        </span>
+                    <div className="flex items-center gap-3 min-w-0">
+                      <ProductPhotoThumb
+                        image={getPrimaryProductImage(p)}
+                        alt={`${p.code} - ${p.name}`}
+                        size="md"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono text-xs font-semibold text-[var(--color-gold-dark)]">
+                            {p.code}
+                          </span>
+                          <span className="font-medium text-sm text-[var(--color-charcoal)] truncate">
+                            {p.name}
+                          </span>
+                          <span
+                            className={cn(
+                              'badge text-[10px] capitalize',
+                              p.status === 'available'
+                                ? 'badge-success'
+                                : p.status === 'sold'
+                                  ? 'badge-error'
+                                  : 'badge-warning'
+                            )}
+                          >
+                            {p.status}
+                          </span>
+                        </div>
+                        <p className="text-xs text-[var(--color-charcoal-light)] mt-0.5">
+                          {p.category} • {p.metal} {p.purity} • Net {formatWeight(p.netWeight)} • Rate{' '}
+                          {formatCurrency(p.purchaseRate)}/g
+                        </p>
                       </div>
-                      <p className="text-xs text-[var(--color-charcoal-light)] mt-0.5">
-                        {p.category} • {p.metal} {p.purity} • Net {formatWeight(p.netWeight)} • Rate{' '}
-                        {formatCurrency(p.purchaseRate)}/g
-                      </p>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       <button

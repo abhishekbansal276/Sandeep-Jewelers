@@ -57,6 +57,11 @@ export interface BillItemCalcInput {
   discountType: 'fixed' | 'percentage';
   huid?: string;
   description?: string;
+  productImage?: {
+    fileId: string;
+    fileName: string;
+    mimeType?: string;
+  };
 }
 
 export interface BillItemCalcResult {

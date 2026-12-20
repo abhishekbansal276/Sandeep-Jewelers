@@ -25,12 +25,19 @@ import { formatCurrency, formatDate, formatWeight } from '@/utils/format';
 import { exportToExcel } from '@/utils/export';
 import { toast } from 'react-hot-toast';
 import { cn } from '@/utils/cn';
-import { Customer, Karigar, RepairJob } from '@/types';
+import { Customer, Karigar, ProductImage, RepairJob } from '@/types';
 import { useAuth } from '@/context/AuthContext';
 import { useConfirm } from '@/context/ConfirmContext';
 import { addDocument, deleteDocument, fetchCollection, updateDocument } from '@/lib/firestore-helpers';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
 import { KarigarFormModal } from '@/components/karigars/KarigarFormModal';
+import { ProductPhotoThumb } from '@/components/products/ProductPhoto';
+import { DrivePhotoPickerSection } from '@/components/products/PhotoUploadControl';
+import {
+  PendingPhotoItem,
+  getPrimaryProductImage,
+  uploadPendingPhotosToDrive,
+} from '@/lib/product-photo';
 
 const CATEGORIES = ['Ring', 'Chain', 'Necklace', 'Earrings', 'Bracelet', 'Bangle', 'Pendant', 'Anklet', 'Coin', 'Other'];
 const METALS = ['Gold', 'Silver', 'Platinum', 'Diamond', 'Other'];
@@ -78,7 +85,7 @@ interface NewCustomerFormValues {
 }
 
 export default function RepairPage() {
-  const { dataReady, user, branches, branchId } = useAuth();
+  const { dataReady, user, firebaseUser, branches, branchId } = useAuth();
   const { confirm } = useConfirm();
 
   const [loading, setLoading] = useState(true);
@@ -102,6 +109,17 @@ export default function RepairPage() {
   const [customerPickerQuery, setCustomerPickerQuery] = useState('');
   const [showNewCustomerModal, setShowNewCustomerModal] = useState(false);
   const [showKarigarModal, setShowKarigarModal] = useState(false);
+  const [modalExistingImages, setModalExistingImages] = useState<ProductImage[]>([]);
+  const [modalPendingPhotos, setModalPendingPhotos] = useState<PendingPhotoItem[]>([]);
+  const [uploadingPhotoStep, setUploadingPhotoStep] = useState(false);
+
+  const resetModalPhotos = (existing: ProductImage[] = []) => {
+    setModalExistingImages(existing);
+    setModalPendingPhotos((prev) => {
+      prev.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+      return [];
+    });
+  };
 
   const {
     register,
@@ -271,6 +289,7 @@ export default function RepairPage() {
       status: 'received',
       notes: '',
     });
+    resetModalPhotos([]);
     setShowRepairModal(true);
   };
 
@@ -295,6 +314,7 @@ export default function RepairPage() {
       status: repair.status,
       notes: repair.notes || '',
     });
+    resetModalPhotos(repair.images || []);
     setShowRepairModal(true);
   };
 
@@ -395,6 +415,28 @@ export default function RepairPage() {
 
     setSaving(true);
     try {
+      const ticketNum = data.ticketNumber.trim() || generateNextTicketNumber();
+      let combinedImages = [...modalExistingImages];
+      if (modalPendingPhotos.length > 0) {
+        setUploadingPhotoStep(true);
+        try {
+          combinedImages = await uploadPendingPhotosToDrive({
+            firebaseUser,
+            existingImages: modalExistingImages,
+            pendingPhotos: modalPendingPhotos,
+            code: ticketNum,
+            filePrefix: 'REPAIR',
+          });
+        } catch (photoErr) {
+          const msg = photoErr instanceof Error ? photoErr.message : 'Photo upload failed';
+          toast.error(`Photo upload failed: ${msg}`);
+          setUploadingPhotoStep(false);
+          setSaving(false);
+          return;
+        }
+        setUploadingPhotoStep(false);
+      }
+
       const now = new Date();
       const karigar = karigars.find((k) => k.id === data.karigarId);
       const estimatedCost = Math.max(0, Number(data.estimatedCost) || 0);
@@ -402,7 +444,7 @@ export default function RepairPage() {
       const balanceAmount = Math.max(0, estimatedCost - advancePaid);
 
       const payload = {
-        ticketNumber: data.ticketNumber.trim() || generateNextTicketNumber(),
+        ticketNumber: ticketNum,
         customerId: customer.id,
         customerName: customer.name,
         customerMobile: customer.mobile,
@@ -423,6 +465,7 @@ export default function RepairPage() {
         balanceAmount,
         status: data.status,
         notes: data.notes.trim(),
+        images: combinedImages,
         updatedAt: now,
       };
 
@@ -438,12 +481,14 @@ export default function RepairPage() {
         toast.success('Repair item added!');
       }
 
+      resetModalPhotos([]);
       setShowRepairModal(false);
       setEditingRepair(null);
       await loadData();
     } catch {
       toast.error('Failed to save repair item');
     } finally {
+      setUploadingPhotoStep(false);
       setSaving(false);
     }
   };
@@ -687,6 +732,7 @@ export default function RepairPage() {
                 <table className="table">
                   <thead>
                     <tr>
+                      <th className="w-16">Photo</th>
                       <th>Ticket #</th>
                       <th>Customer</th>
                       <th>Item & Weight</th>
@@ -702,6 +748,13 @@ export default function RepairPage() {
                       const statusMeta = getStatusMeta(repair.status);
                       return (
                         <tr key={repair.id}>
+                          <td>
+                            <ProductPhotoThumb
+                              image={getPrimaryProductImage(repair)}
+                              alt={`${repair.ticketNumber} - ${repair.itemName}`}
+                              size="sm"
+                            />
+                          </td>
                           <td>
                             <span className="font-mono font-semibold text-sm text-[var(--color-antique-gold)]">
                               {repair.ticketNumber}
@@ -815,6 +868,7 @@ export default function RepairPage() {
                 <button
                   type="button"
                   onClick={() => {
+                    resetModalPhotos([]);
                     setShowRepairModal(false);
                     setEditingRepair(null);
                   }}
@@ -1063,6 +1117,17 @@ export default function RepairPage() {
                   <label className="label">Notes</label>
                   <input {...register('notes')} className="input" placeholder="Additional customer instructions..." />
                 </div>
+
+                <div className="sm:col-span-2">
+                  <DrivePhotoPickerSection
+                    title="Repair Item Photo"
+                    helperText="Take a photo with Camera or Upload from Device to record item condition before repair."
+                    existingImages={modalExistingImages}
+                    pendingPhotos={modalPendingPhotos}
+                    onExistingImagesChange={setModalExistingImages}
+                    onPendingPhotosChange={setModalPendingPhotos}
+                  />
+                </div>
               </div>
 
               <div className="flex justify-end gap-3 border-t border-[var(--color-border)] pt-4">
@@ -1070,6 +1135,7 @@ export default function RepairPage() {
                   type="button"
                   disabled={saving}
                   onClick={() => {
+                    resetModalPhotos([]);
                     setShowRepairModal(false);
                     setEditingRepair(null);
                   }}
@@ -1081,7 +1147,11 @@ export default function RepairPage() {
                   {saving ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      {editingRepair ? 'Updating...' : 'Creating...'}
+                      {uploadingPhotoStep
+                        ? 'Uploading photo...'
+                        : editingRepair
+                          ? 'Updating...'
+                          : 'Creating...'}
                     </>
                   ) : editingRepair ? (
                     'Update Repair'
@@ -1355,6 +1425,42 @@ export default function RepairPage() {
                   <strong>{formatCurrency(selectedRepair.balanceAmount)}</strong>
                 </p>
               </div>
+            </div>
+
+            <div className="border-t border-[var(--color-border)] pt-4 space-y-2">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-semibold uppercase tracking-wide text-[var(--color-charcoal-light)]">
+                  Repair Item Photos
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = selectedRepair;
+                    setSelectedRepair(null);
+                    handleOpenEditRepair(target);
+                  }}
+                  className="text-xs font-medium text-[var(--color-antique-gold)] hover:underline"
+                >
+                  + Add / Manage Photos
+                </button>
+              </div>
+              {selectedRepair.images && selectedRepair.images.length > 0 ? (
+                <div className="flex flex-wrap gap-3">
+                  {selectedRepair.images.map((img, i) => (
+                    <div key={img.id || img.driveFileId || i}>
+                      <ProductPhotoThumb
+                        image={img}
+                        alt={`${selectedRepair.ticketNumber} - ${selectedRepair.itemName} (${i + 1})`}
+                        size="lg"
+                      />
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-[var(--color-charcoal-light)]">
+                  No repair photo uploaded for this item.
+                </p>
+              )}
             </div>
 
             <div className="border-t border-[var(--color-border)] pt-4 space-y-2">

@@ -27,14 +27,22 @@ import { formatCurrency, formatDate, formatWeight } from '@/utils/format';
 import { exportToExcel } from '@/utils/export';
 import { toast } from 'react-hot-toast';
 import { cn } from '@/utils/cn';
-import { Customer } from '@/types';
+import { Customer, Product } from '@/types';
 import { useAuth } from '@/context/AuthContext';
 import { useConfirm } from '@/context/ConfirmContext';
 import { addDocument, fetchCollection } from '@/lib/firestore-helpers';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { ProductPhotoThumb } from '@/components/products/ProductPhoto';
+import { getPrimaryProductImage } from '@/lib/product-photo';
 
 interface BillLineItem {
+  productId?: string;
   productCode?: string;
+  productImage?: {
+    fileId: string;
+    fileName: string;
+    mimeType?: string;
+  };
   huid?: string;
   category: string;
   metal: string;
@@ -186,6 +194,7 @@ export default function UdhariPage() {
   const [ledgerEntries, setLedgerEntries] = useState<LedgerEntry[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [bills, setBills] = useState<LinkedBillRecord[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
 
   const [activeTab, setActiveTab] = useState<'ledger' | 'dues' | 'customers'>('ledger');
   const [searchQuery, setSearchQuery] = useState('');
@@ -237,14 +246,16 @@ export default function UdhariPage() {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [ledgerData, custData, billsData] = await Promise.all([
+      const [ledgerData, custData, billsData, prodData] = await Promise.all([
         fetchCollection<LedgerEntry>('customerLedger'),
         fetchCollection<Customer>('customers'),
         fetchCollection<LinkedBillRecord>('bills'),
+        fetchCollection<Product>('products'),
       ]);
       setLedgerEntries(ledgerData);
       setCustomers(custData);
       setBills(billsData);
+      setProducts(prodData);
     } catch {
       toast.error('Failed to load ledger');
     } finally {
@@ -2054,14 +2065,35 @@ export default function UdhariPage() {
                                       <tr key={idx}>
                                         <td>{idx + 1}</td>
                                         <td>
-                                          <div className="font-medium text-[var(--color-charcoal)]">
-                                            {it.category || 'Item'}
-                                          </div>
-                                          {it.productCode && (
-                                            <div className="text-xs font-mono text-[var(--color-charcoal-light)]">
-                                              {it.productCode}{it.huid ? ` • HUID: ${it.huid}` : ''}
+                                          <div className="flex items-center gap-2">
+                                            <ProductPhotoThumb
+                                              image={
+                                                it.productImage?.fileId
+                                                  ? it.productImage
+                                                  : getPrimaryProductImage(
+                                                      products.find(
+                                                        (p) =>
+                                                          (it.productId && p.id === it.productId) ||
+                                                          (it.productCode &&
+                                                            p.code.toLowerCase() === it.productCode.trim().toLowerCase())
+                                                      )
+                                                    )
+                                              }
+                                              alt={it.productCode || it.category || `Item ${idx + 1}`}
+                                              size="xs"
+                                              showEmptyPlaceholder={false}
+                                            />
+                                            <div>
+                                              <div className="font-medium text-[var(--color-charcoal)]">
+                                                {it.category || 'Item'}
+                                              </div>
+                                              {it.productCode && (
+                                                <div className="text-xs font-mono text-[var(--color-charcoal-light)]">
+                                                  {it.productCode}{it.huid ? ` • HUID: ${it.huid}` : ''}
+                                                </div>
+                                              )}
                                             </div>
-                                          )}
+                                          </div>
                                         </td>
                                         <td>{[it.metal, it.purity].filter(Boolean).join(' ') || '-'}</td>
                                         <td className="text-right tabular-nums">{formatWeight(it.grossWeight || 0)}</td>
