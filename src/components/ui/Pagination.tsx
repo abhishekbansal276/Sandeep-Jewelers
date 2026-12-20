@@ -83,7 +83,7 @@ export function Pagination({
   return (
     <div
       className={cn(
-        'flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-t border-[var(--color-border-light)] bg-[var(--color-ivory)]/50',
+        'flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-t border-[var(--color-border-light)] bg-[#FAFBFD]',
         compact ? 'px-3 py-2.5 text-xs' : 'px-4 py-3 text-sm',
         className
       )}
@@ -118,7 +118,7 @@ export function Pagination({
           type="button"
           onClick={() => onPageChange(safePage - 1)}
           disabled={safePage <= 1}
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[var(--color-border)] bg-white text-xs font-medium text-[var(--color-charcoal)] hover:bg-[var(--color-champagne)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--color-border)] bg-white text-xs font-medium text-[var(--color-charcoal)] hover:bg-[var(--color-sunshine-soft)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
           aria-label="Previous page"
         >
           <ChevronLeft className="w-3.5 h-3.5" />
@@ -136,10 +136,10 @@ export function Pagination({
               type="button"
               onClick={() => onPageChange(p)}
               className={cn(
-                'min-w-[30px] px-2 py-1.5 rounded-md text-xs font-medium tabular-nums transition-colors',
+                'min-w-[30px] px-2 py-1.5 rounded-lg text-xs font-semibold tabular-nums transition-colors',
                 p === safePage
-                  ? 'bg-[var(--color-antique-gold)] text-white shadow-xs'
-                  : 'border border-[var(--color-border)] bg-white text-[var(--color-charcoal)] hover:bg-[var(--color-champagne)]'
+                  ? 'bg-[var(--color-sunshine)] text-[var(--color-graphite-deep)] border border-[#EAB308] shadow-xs'
+                  : 'border border-[var(--color-border)] bg-white text-[var(--color-charcoal)] hover:bg-[var(--color-sunshine-soft)]'
               )}
               aria-current={p === safePage ? 'page' : undefined}
             >
@@ -152,7 +152,7 @@ export function Pagination({
           type="button"
           onClick={() => onPageChange(safePage + 1)}
           disabled={safePage >= totalPages}
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[var(--color-border)] bg-white text-xs font-medium text-[var(--color-charcoal)] hover:bg-[var(--color-champagne)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--color-border)] bg-white text-xs font-medium text-[var(--color-charcoal)] hover:bg-[var(--color-sunshine-soft)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
           aria-label="Next page"
         >
           <span className="hidden xs:inline sm:inline">Next</span>

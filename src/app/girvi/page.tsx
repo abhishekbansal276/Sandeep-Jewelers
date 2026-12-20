@@ -35,11 +35,26 @@ import { formatCurrency, formatDate, formatDateTime, formatNumber, formatWeight 
 import { exportToExcel } from '@/utils/export';
 import { toast } from 'react-hot-toast';
 import { cn } from '@/utils/cn';
-import { Customer, GirviRecord, GirviItem, GirviTransaction } from '@/types';
+import { Customer, GirviRecord, GirviItem, GirviTransaction, ProductImage } from '@/types';
 import { useAuth } from '@/context/AuthContext';
 import { useConfirm } from '@/context/ConfirmContext';
 import { addDocument, fetchCollection, updateDocument } from '@/lib/firestore-helpers';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { ProductPhotoThumb } from '@/components/products/ProductPhoto';
+import { DrivePhotoPickerSection } from '@/components/products/PhotoUploadControl';
+import {
+  PendingPhotoItem,
+  getPrimaryProductImage,
+  uploadPendingPhotosToDrive,
+} from '@/lib/product-photo';
+
+function getGirviRecordImages(record?: GirviRecord | null): ProductImage[] {
+  if (!record) return [];
+  if (Array.isArray(record.images) && record.images.length > 0) {
+    return record.images;
+  }
+  return (record.items || []).flatMap((item) => item.images || []);
+}
 
 const PAYMENT_METHODS = [
   { value: 'cash', label: 'Cash' },
@@ -67,7 +82,7 @@ const CALCULATION_BASIS = [
 ];
 
 export default function GirviPage() {
-  const { dataReady, user, branchId, branches } = useAuth();
+  const { dataReady, user, firebaseUser, branchId, branches } = useAuth();
   const { confirm } = useConfirm();
   const [records, setRecords] = useState<GirviRecord[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -85,6 +100,17 @@ export default function GirviPage() {
   const [nowMs, setNowMs] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [modalExistingImages, setModalExistingImages] = useState<ProductImage[]>([]);
+  const [modalPendingPhotos, setModalPendingPhotos] = useState<PendingPhotoItem[]>([]);
+  const [uploadingPhotoStep, setUploadingPhotoStep] = useState(false);
+
+  const resetModalPhotos = (existing: ProductImage[] = []) => {
+    setModalExistingImages(existing);
+    setModalPendingPhotos((prev) => {
+      prev.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+      return [];
+    });
+  };
 
   useEffect(() => {
     startTransition(() => {
@@ -170,6 +196,7 @@ export default function GirviPage() {
       paymentAllocation: 'interest_first',
       status: 'active',
     });
+    resetModalPhotos([]);
     setShowRecordModal(true);
   };
 
@@ -180,6 +207,7 @@ export default function GirviPage() {
       depositDate: new Date(record.depositDate).toISOString().split('T')[0],
       dueDate: new Date(record.dueDate).toISOString().split('T')[0],
     });
+    resetModalPhotos(getGirviRecordImages(record));
     setShowRecordModal(true);
   };
 
@@ -195,6 +223,43 @@ export default function GirviPage() {
     setSaving(true);
     try {
       const now = new Date();
+      let combinedImages = [...modalExistingImages];
+      if (modalPendingPhotos.length > 0) {
+        setUploadingPhotoStep(true);
+        try {
+          combinedImages = await uploadPendingPhotosToDrive({
+            firebaseUser,
+            existingImages: modalExistingImages,
+            pendingPhotos: modalPendingPhotos,
+            code: editingRecord?.id || `GIRVI-${now.getTime()}`,
+            filePrefix: 'GIRVI',
+          });
+        } catch (photoErr) {
+          const msg = photoErr instanceof Error ? photoErr.message : 'Photo upload failed';
+          toast.error(`Photo upload failed: ${msg}`);
+          setUploadingPhotoStep(false);
+          setSaving(false);
+          return;
+        }
+        setUploadingPhotoStep(false);
+      }
+
+      const baseItems: GirviItem[] =
+        Array.isArray(data.items) && data.items.length > 0
+          ? data.items.map((item: GirviItem, idx: number) =>
+              idx === 0 ? { ...item, images: combinedImages } : item
+            )
+          : [{
+              id: `gi_${now.getTime()}`,
+              description: 'Gold Item',
+              metal: 'gold',
+              purity: '22K',
+              grossWeight: 10,
+              netWeight: 10,
+              images: combinedImages,
+              valuation: Number(data.totalValuation),
+            }];
+
       const payload = {
         ...data,
         totalValuation: Number(data.totalValuation),
@@ -203,16 +268,8 @@ export default function GirviPage() {
         gracePeriodDays: Number(data.gracePeriodDays || 15),
         depositDate: new Date(data.depositDate),
         dueDate: new Date(data.dueDate),
-        items: Array.isArray(data.items) && data.items.length > 0 ? data.items : [{
-          id: `gi_${Date.now()}`,
-          description: 'Gold Item',
-          metal: 'gold',
-          purity: '22K',
-          grossWeight: 10,
-          netWeight: 10,
-          images: [],
-          valuation: Number(data.totalValuation),
-        }],
+        images: combinedImages,
+        items: baseItems,
         updatedAt: now,
       };
       if (editingRecord) {
@@ -222,12 +279,14 @@ export default function GirviPage() {
         await addDocument('girviRecords', { ...payload, createdAt: now, createdBy: user?.uid || '' });
         toast.success('Girvi record created!');
       }
+      resetModalPhotos([]);
       setShowRecordModal(false);
       setEditingRecord(null);
       await loadGirviData();
     } catch {
       toast.error('Failed to save girvi record');
     } finally {
+      setUploadingPhotoStep(false);
       setSaving(false);
     }
   };
@@ -550,6 +609,7 @@ export default function GirviPage() {
                   <table className="table">
                     <thead className="sticky top-0 z-10">
                       <tr>
+                        <th className="w-16">Photo</th>
                         <th>Record ID</th>
                         <th>Customer</th>
                         <th>Items</th>
@@ -565,8 +625,16 @@ export default function GirviPage() {
                       {recordsPagination.paginatedItems.map((record) => {
                         const customer = customers.find(c => c.id === record.customerId);
                         const interest = calculateInterest(record);
+                        const recordImages = getGirviRecordImages(record);
                         return (
                           <tr key={record.id} className={record.status === 'overdue' ? 'bg-red-50/30' : ''}>
+                            <td>
+                              <ProductPhotoThumb
+                                image={getPrimaryProductImage({ images: recordImages })}
+                                alt={`${record.id} - ${customer?.name || 'Pledge Item'}`}
+                                size="sm"
+                              />
+                            </td>
                             <td className="font-mono font-medium">{record.id}</td>
                             <td>
                               <p className="font-medium">{customer?.name}</p>
@@ -906,6 +974,47 @@ export default function GirviPage() {
                 <p className="text-[var(--color-charcoal-light)] bg-[var(--color-ivory)] p-4 rounded-lg">{selectedRecord.terms}</p>
               </div>
 
+              {/* Pledged Item Photos */}
+              <div className="border-t border-[var(--color-border)] pt-6 space-y-2">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-semibold text-[var(--color-charcoal)]">Pledged Item Photos</h3>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = selectedRecord;
+                      setSelectedRecord(null);
+                      handleEditRecord(target);
+                    }}
+                    className="text-xs font-semibold text-[var(--color-antique-gold)] hover:underline"
+                  >
+                    + Add / Manage Photos
+                  </button>
+                </div>
+                {(() => {
+                  const imgs = getGirviRecordImages(selectedRecord);
+                  if (imgs.length === 0) {
+                    return (
+                      <p className="text-xs text-[var(--color-charcoal-light)]">
+                        No pledge photos uploaded for this record.
+                      </p>
+                    );
+                  }
+                  return (
+                    <div className="flex flex-wrap gap-3">
+                      {imgs.map((img, i) => (
+                        <div key={img.id || img.driveFileId || i}>
+                          <ProductPhotoThumb
+                            image={img}
+                            alt={`${selectedRecord.id} (${i + 1})`}
+                            size="lg"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
+              </div>
+
               {/* Transaction History */}
               <div className="border-t border-[var(--color-border)] pt-6">
                 <h3 className="font-semibold text-[var(--color-charcoal)] mb-4">Repayment History</h3>
@@ -963,7 +1072,7 @@ export default function GirviPage() {
                 <h2 className="text-xl font-heading font-semibold text-[var(--color-charcoal)]">
                   {editingRecord ? 'Edit Pledge Record' : 'New Pledge Record'}
                 </h2>
-                <button type="button" onClick={() => { setShowRecordModal(false); setEditingRecord(null); }} className="text-[var(--color-charcoal-light)] hover:text-[var(--color-error)]">
+                <button type="button" onClick={() => { resetModalPhotos([]); setShowRecordModal(false); setEditingRecord(null); }} className="text-[var(--color-charcoal-light)] hover:text-[var(--color-error)]">
                   <X className="w-6 h-6" />
                 </button>
               </div>
@@ -1098,15 +1207,30 @@ export default function GirviPage() {
                   <label className="block text-sm font-medium text-[var(--color-charcoal)] mb-1">Terms & Conditions</label>
                   <textarea {...recordRegister('terms')} className="input" rows={3} placeholder="Terms of the pledge agreement..." />
                 </div>
+
+                <div>
+                  <DrivePhotoPickerSection
+                    title="Pledged Item Photos"
+                    helperText="Optional: capture with camera or upload photo(s) of the pledged jewellery items."
+                    existingImages={modalExistingImages}
+                    pendingPhotos={modalPendingPhotos}
+                    onExistingImagesChange={setModalExistingImages}
+                    onPendingPhotosChange={setModalPendingPhotos}
+                  />
+                </div>
               </div>
 
               <div className="flex justify-end gap-3 border-t border-[var(--color-border)] pt-4">
-                <button type="button" disabled={saving} onClick={() => { setShowRecordModal(false); setEditingRecord(null); }} className="btn-secondary">Cancel</button>
+                <button type="button" disabled={saving} onClick={() => { resetModalPhotos([]); setShowRecordModal(false); setEditingRecord(null); }} className="btn-secondary">Cancel</button>
                 <button type="submit" disabled={saving} className="btn-primary">
                   {saving ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      {editingRecord ? 'Updating...' : 'Creating...'}
+                      {uploadingPhotoStep
+                        ? 'Uploading photo...'
+                        : editingRecord
+                          ? 'Updating...'
+                          : 'Creating...'}
                     </>
                   ) : (
                     `${editingRecord ? 'Update' : 'Create'} Record`

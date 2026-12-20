@@ -68,10 +68,12 @@ export function MainLayout({ children, pageLoading = false, loadingLabel }: Main
 
   if (loading || !firebaseUser) {
     return (
-      <div className="min-h-screen bg-[var(--color-ivory)] text-[var(--color-charcoal)] flex items-center justify-center p-4">
-        <div className="flex flex-col items-center gap-3 text-center">
-          <Loader2 className="w-8 h-8 animate-spin text-[var(--color-antique-gold)]" />
-          <p className="text-sm text-[var(--color-charcoal-light)]">
+      <div className="min-h-screen bg-[var(--color-cloud)] text-[var(--color-charcoal)] flex items-center justify-center p-4">
+        <div className="bg-white border border-[var(--color-border)] rounded-2xl shadow-[var(--shadow-medium)] px-8 py-7 flex flex-col items-center gap-3 text-center">
+          <div className="w-11 h-11 rounded-xl bg-[var(--color-graphite-deep)] flex items-center justify-center shadow-sm">
+            <Loader2 className="w-6 h-6 animate-spin text-[var(--color-sunshine)]" />
+          </div>
+          <p className="text-sm font-medium text-[var(--color-charcoal-light)]">
             Checking authentication...
           </p>
         </div>
@@ -80,11 +82,11 @@ export function MainLayout({ children, pageLoading = false, loadingLabel }: Main
   }
 
   return (
-    <div className="min-h-screen bg-[var(--color-ivory)] text-[var(--color-charcoal)] flex overflow-x-hidden">
+    <div className="min-h-screen bg-[var(--color-cloud)] text-[var(--color-charcoal)] flex overflow-x-hidden">
       {/* Mobile sidebar overlay */}
       {mobileSidebarOpen && (
         <div
-          className="fixed inset-0 z-40 bg-black/50 lg:hidden"
+          className="fixed inset-0 z-40 bg-[#14161B]/65 backdrop-blur-xs lg:hidden"
           onClick={() => setMobileSidebarOpen(false)}
           aria-hidden="true"
         />
@@ -113,12 +115,12 @@ export function MainLayout({ children, pageLoading = false, loadingLabel }: Main
         {(routeLoadingLabel || pageLoading) && (
           <div
             className={cx(
-              'fixed top-16 right-0 left-0 z-30 h-1 bg-[var(--color-champagne)] overflow-hidden transition-all duration-300',
+              'fixed top-16 right-0 left-0 z-30 h-1 bg-[var(--color-graphite)] overflow-hidden transition-all duration-300',
               sidebarCollapsed ? 'lg:left-16' : 'lg:left-64'
             )}
             aria-hidden="true"
           >
-            <div className="h-full w-full bg-[var(--color-antique-gold)] animate-pulse" />
+            <div className="h-full w-full bg-[var(--color-sunshine)] animate-pulse" />
           </div>
         )}
 
@@ -143,10 +145,12 @@ export function MainLayout({ children, pageLoading = false, loadingLabel }: Main
           )}
           {routeLoadingLabel || pageLoading ? (
             <div className="min-h-[65vh] flex flex-col items-center justify-center p-6 text-center">
-              <div className="bg-white border border-[var(--color-border)] rounded-xl shadow-[var(--shadow-soft)] px-8 py-7 flex flex-col items-center gap-3">
-                <Loader2 className="w-9 h-9 animate-spin text-[var(--color-antique-gold)]" />
+              <div className="bg-white border border-[var(--color-border)] rounded-2xl shadow-[var(--shadow-medium)] px-8 py-7 flex flex-col items-center gap-3">
+                <div className="w-12 h-12 rounded-xl bg-[var(--color-graphite-deep)] flex items-center justify-center shadow-sm">
+                  <Loader2 className="w-6 h-6 animate-spin text-[var(--color-sunshine)]" />
+                </div>
                 <div>
-                  <p className="text-base font-heading font-semibold text-[var(--color-charcoal)]">
+                  <p className="text-base font-semibold text-[var(--color-charcoal)]">
                     Loading {routeLoadingLabel || loadingLabel || 'page'}...
                   </p>
                   <p className="text-xs text-[var(--color-charcoal-light)] mt-1">

@@ -1185,15 +1185,15 @@ export default function OrdersPage() {
                       disabled={isPast || isFuture || updatingStatus}
                       className={cn(
                         'w-full text-left p-4 rounded-lg border-2 transition-all flex items-center gap-3',
-                        isCurrent && 'border-[var(--color-primary)] bg-[var(--color-champagne)]/20',
+                        isCurrent && 'border-[#EAB308] bg-[var(--color-sunshine-whisper)]',
                         isNext && 'border-[var(--color-success)] hover:bg-green-50',
-                        isPast && 'border-[var(--color-border)] bg-[var(--color-ivory)]',
+                        isPast && 'border-[var(--color-border)] bg-[var(--color-cloud)]',
                         isFuture && 'border-[var(--color-border)] opacity-50 cursor-not-allowed'
                       )}
                     >
                       <div className={cn(
                         'w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0',
-                        isCurrent && 'bg-[var(--color-primary)] text-white',
+                        isCurrent && 'bg-[var(--color-sunshine)] text-[var(--color-graphite-deep)]',
                         isPast && 'bg-[var(--color-success)] text-white',
                         isNext && 'border-2 border-[var(--color-success)] text-[var(--color-success)] bg-white',
                         isFuture && 'border-2 border-[var(--color-border)] text-[var(--color-charcoal-light)] bg-white'

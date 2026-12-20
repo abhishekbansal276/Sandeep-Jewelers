@@ -512,18 +512,18 @@ export default function ReportsPage() {
                       setShowPreview(false);
                     }}
                     className={cn(
-                      'p-4 rounded-lg border-2 transition-all text-left h-full',
+                      'p-4 rounded-xl border-2 transition-all text-left h-full',
                       isActive
-                        ? 'border-[var(--color-primary)] bg-[var(--color-champagne)]/40'
-                        : 'border-[var(--color-border)] hover:border-[var(--color-primary)] hover:bg-[var(--color-ivory)]'
+                        ? 'border-[#EAB308] bg-[var(--color-sunshine-whisper)] shadow-[var(--shadow-soft)]'
+                        : 'border-[var(--color-border)] bg-white hover:border-[var(--color-graphite)]/30 hover:bg-[var(--color-cloud)]'
                     )}
                   >
                     <div
                       className={cn(
-                        'w-10 h-10 rounded-lg flex items-center justify-center mb-3',
+                        'w-10 h-10 rounded-xl flex items-center justify-center mb-3',
                         isActive
-                          ? 'bg-[var(--color-primary)] text-white'
-                          : 'bg-[var(--color-champagne)] text-[var(--color-primary)]'
+                          ? 'bg-[var(--color-graphite-deep)] text-[var(--color-sunshine)]'
+                          : 'bg-[var(--color-sunshine-soft)] text-[var(--color-sunshine-ink)]'
                       )}
                     >
                       <Icon className="w-5 h-5" />

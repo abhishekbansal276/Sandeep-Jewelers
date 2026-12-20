@@ -2,8 +2,9 @@
 'use client';
 
 import React, { useState, useRef, useEffect } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { LogOut, User, Menu, ChevronDown, Building2, Search, X, RefreshCw } from 'lucide-react';
+import { LogOut, User, Menu, ChevronDown, Building2, Search, X, RefreshCw, Plus } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useConfirm } from '@/context/ConfirmContext';
 import { forceSyncAllData } from '@/lib/firestore-helpers';
@@ -48,8 +49,8 @@ export function Header({ sidebarCollapsed = false, onMenuClick }: HeaderProps) {
   return (
     <header
       className={cx(
-        'no-print fixed top-0 right-0 left-0 z-40 h-16 bg-white border-b border-[var(--color-border)] transition-all duration-300 ease-out',
-        'shadow-[var(--shadow-soft)]',
+        'no-print fixed top-0 right-0 left-0 z-40 h-16 bg-white/85 backdrop-blur-xl border-b border-[var(--color-border)] transition-all duration-300 ease-out',
+        'shadow-[0_1px_3px_rgba(15,23,42,0.04)]',
         sidebarCollapsed ? 'lg:left-16' : 'lg:left-64'
       )}
     >
@@ -58,21 +59,24 @@ export function Header({ sidebarCollapsed = false, onMenuClick }: HeaderProps) {
         <div className="flex items-center gap-2 lg:hidden min-w-0">
           <button
             onClick={onMenuClick}
-            className="p-2 rounded-md text-[var(--color-charcoal-light)] hover:bg-[var(--color-warm-gray)] transition-colors flex-shrink-0"
+            className="p-2 rounded-xl text-[var(--color-charcoal)] hover:bg-[var(--color-cloud-mist)] transition-colors flex-shrink-0"
             aria-label="Open menu"
           >
             <Menu className="w-6 h-6" />
           </button>
-          <span className="font-heading font-semibold text-[var(--color-charcoal)] truncate text-base">
+          <div className="w-7 h-7 rounded-lg bg-[var(--color-graphite-deep)] flex items-center justify-center flex-shrink-0">
+            <span className="text-[var(--color-sunshine)] font-heading font-bold text-sm">S</span>
+          </div>
+          <span className="font-heading font-semibold text-[var(--color-graphite)] truncate text-base">
             Sandeep Jewellers
           </span>
         </div>
 
         {/* Desktop: Branch indicator + Search */}
         <div className="hidden lg:flex items-center gap-3 flex-1 min-w-0 max-w-3xl">
-          <div className="hidden xl:flex items-center gap-2 px-3 py-1.5 bg-[var(--color-champagne)] rounded-lg text-sm flex-shrink-0">
-            <Building2 className="w-4 h-4 text-[var(--color-antique-gold)] flex-shrink-0" />
-            <span className="font-medium text-[var(--color-charcoal)] truncate max-w-[170px]">
+          <div className="hidden xl:flex items-center gap-2 px-3 py-1.5 bg-[var(--color-graphite)] text-white rounded-xl text-xs font-medium shadow-xs flex-shrink-0">
+            <Building2 className="w-3.5 h-3.5 text-[var(--color-sunshine)] flex-shrink-0" />
+            <span className="truncate max-w-[170px]">
               {activeBranchName}
             </span>
           </div>
@@ -84,11 +88,11 @@ export function Header({ sidebarCollapsed = false, onMenuClick }: HeaderProps) {
               onChange={(e) => setSearchText(e.target.value)}
               onKeyDown={handleSearchKeyDown}
               placeholder="Search customers, products, bills, orders... (⌘K)"
-              className="w-full pl-10 pr-14 py-2 rounded-lg border border-[var(--color-border)] bg-white text-[var(--color-charcoal)] placeholder-[var(--color-placeholder)] transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-[var(--color-antique-gold)] focus:border-transparent text-sm"
+              className="w-full pl-10 pr-14 py-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-cloud)] text-[var(--color-charcoal)] placeholder-[var(--color-placeholder)] transition-all duration-200 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[var(--color-sunshine)]/50 focus:border-[#D9A300] text-sm"
               aria-label="Global search"
             />
             <svg
-              className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-charcoal-light)]"
+              className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-charcoal-light)]"
               fill="none"
               stroke="currentColor"
               viewBox="0 0 24 24"
@@ -100,18 +104,26 @@ export function Header({ sidebarCollapsed = false, onMenuClick }: HeaderProps) {
                 d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
               />
             </svg>
-            <kbd className="absolute right-3 top-1/2 -translate-y-1/2 hidden sm:block px-2 py-0.5 text-xs bg-[var(--color-warm-gray)] rounded text-[var(--color-charcoal-light)]">
+            <kbd className="absolute right-3 top-1/2 -translate-y-1/2 hidden sm:block px-2 py-0.5 text-[11px] font-medium bg-white border border-[var(--color-border)] rounded-md text-[var(--color-charcoal-light)] shadow-2xs">
               ⌘K
             </kbd>
           </div>
         </div>
 
         {/* Right actions */}
-        <div className="flex items-center gap-1 sm:gap-2 flex-shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
+          <Link
+            href="/billing"
+            className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-br from-[#FFD633] to-[#F5B800] text-[#131720] border border-[#EAB308] text-xs font-semibold shadow-2xs hover:from-[#FFE055] hover:to-[#FFC400] hover:shadow-[var(--shadow-sunshine)] transition-all"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            New Bill
+          </Link>
+
           <button
             type="button"
             onClick={() => setShowMobileSearch((prev) => !prev)}
-            className="lg:hidden p-2 rounded-lg text-[var(--color-charcoal-light)] hover:bg-[var(--color-warm-gray)] transition-colors"
+            className="lg:hidden p-2 rounded-xl text-[var(--color-charcoal-light)] hover:bg-[var(--color-cloud-mist)] transition-colors"
             aria-label={showMobileSearch ? 'Close search' : 'Open search'}
           >
             {showMobileSearch ? <X className="w-5 h-5" /> : <Search className="w-5 h-5" />}
@@ -129,24 +141,24 @@ export function Header({ sidebarCollapsed = false, onMenuClick }: HeaderProps) {
                 setSyncing(false);
               }
             }}
-            className="p-2 rounded-lg text-[var(--color-charcoal-light)] hover:bg-[var(--color-warm-gray)] transition-colors"
+            className="p-2 rounded-xl border border-transparent text-[var(--color-charcoal-light)] hover:bg-[var(--color-cloud-mist)] hover:text-[var(--color-graphite)] hover:border-[var(--color-border)] transition-all"
             title="Sync Latest Data"
             aria-label="Sync Latest Data"
           >
-            <RefreshCw className={cx('w-4 h-4', syncing && 'animate-spin')} />
+            <RefreshCw className={cx('w-4 h-4', syncing && 'animate-spin text-[var(--color-sunshine-ink)]')} />
           </button>
 
           <div className="relative" ref={userMenuRef}>
             <button
               onClick={() => setShowUserMenu(!showUserMenu)}
-              className="flex items-center gap-2 p-1.5 rounded-lg hover:bg-[var(--color-warm-gray)] transition-colors"
+              className="flex items-center gap-2 p-1 pr-2 rounded-xl border border-transparent hover:bg-[var(--color-cloud-mist)] hover:border-[var(--color-border)] transition-all"
               aria-label="User menu"
               aria-expanded={showUserMenu}
             >
-              <div className="w-8 h-8 rounded-full bg-[var(--color-champagne)] flex items-center justify-center flex-shrink-0">
-                <User className="w-5 h-5 text-[var(--color-antique-gold)]" />
+              <div className="w-8 h-8 rounded-lg bg-[var(--color-graphite)] flex items-center justify-center flex-shrink-0 shadow-2xs">
+                <User className="w-4 h-4 text-[var(--color-sunshine)]" />
               </div>
-              <span className="hidden sm:block text-sm font-medium text-[var(--color-charcoal)] max-w-[140px] truncate">
+              <span className="hidden sm:block text-sm font-semibold text-[var(--color-graphite)] max-w-[140px] truncate">
                 {user?.displayName || user?.email || 'Owner'}
               </span>
               <ChevronDown
@@ -159,30 +171,32 @@ export function Header({ sidebarCollapsed = false, onMenuClick }: HeaderProps) {
 
             {showUserMenu && (
               <div
-                className="absolute right-0 mt-2 w-56 bg-white rounded-lg border border-[var(--color-border)] shadow-[var(--shadow-strong)] py-1 animate-slide-down z-50"
+                className="absolute right-0 mt-2 w-60 bg-white rounded-xl border border-[var(--color-border)] shadow-[var(--shadow-strong)] py-1.5 animate-slide-down z-50"
                 role="menu"
               >
-                <div className="px-4 py-3 border-b border-[var(--color-border)]">
-                  <p className="text-sm font-medium text-[var(--color-charcoal)] truncate">
+                <div className="px-4 py-3 border-b border-[var(--color-border-light)] bg-[#FAFBFD] rounded-t-xl">
+                  <p className="text-sm font-semibold text-[var(--color-graphite)] truncate">
                     {user?.displayName || 'Owner'}
                   </p>
                   <p className="text-xs text-[var(--color-charcoal-light)] truncate">{user?.email}</p>
-                  <p className="text-[11px] uppercase tracking-wider text-[var(--color-antique-gold)] mt-1">
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wider bg-[var(--color-sunshine)] text-[var(--color-graphite-deep)] mt-2">
                     {user?.role || 'owner'}
-                  </p>
+                  </span>
                 </div>
-                <button
-                  onClick={() => {
-                    setShowUserMenu(false);
-                    router.push('/settings');
-                  }}
-                  className="w-full flex items-center gap-2 px-4 py-2 text-sm text-[var(--color-charcoal)] hover:bg-[var(--color-warm-gray)]"
-                  role="menuitem"
-                >
-                  <User className="w-4 h-4" />
-                  Account & Settings
-                </button>
-                <hr className="my-1 border-[var(--color-border)]" />
+                <div className="py-1">
+                  <button
+                    onClick={() => {
+                      setShowUserMenu(false);
+                      router.push('/settings');
+                    }}
+                    className="w-full flex items-center gap-2.5 px-4 py-2 text-sm font-medium text-[var(--color-graphite)] hover:bg-[var(--color-cloud)] transition-colors"
+                    role="menuitem"
+                  >
+                    <User className="w-4 h-4 text-[var(--color-charcoal-light)]" />
+                    Account & Settings
+                  </button>
+                </div>
+                <hr className="my-1 border-[var(--color-border-light)]" />
                 <button
                   onClick={async () => {
                     setShowUserMenu(false);
@@ -196,7 +210,7 @@ export function Header({ sidebarCollapsed = false, onMenuClick }: HeaderProps) {
                       await logout();
                     }
                   }}
-                  className="w-full flex items-center gap-2 px-4 py-2 text-sm text-[var(--color-error)] hover:bg-[var(--color-warm-gray)]"
+                  className="w-full flex items-center gap-2.5 px-4 py-2 text-sm font-medium text-[var(--color-error)] hover:bg-[var(--color-error-light)]/50 transition-colors"
                   role="menuitem"
                 >
                   <LogOut className="w-4 h-4" />
@@ -219,7 +233,7 @@ export function Header({ sidebarCollapsed = false, onMenuClick }: HeaderProps) {
               onChange={(e) => setSearchText(e.target.value)}
               onKeyDown={handleSearchKeyDown}
               placeholder="Search customers, products, bills..."
-              className="w-full pl-9 pr-3 py-2 rounded-lg border border-[var(--color-border)] bg-white text-[var(--color-charcoal)] placeholder-[var(--color-placeholder)] focus:outline-none focus:ring-2 focus:ring-[var(--color-antique-gold)] text-sm"
+              className="w-full pl-9 pr-3 py-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-cloud)] text-[var(--color-charcoal)] placeholder-[var(--color-placeholder)] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[var(--color-sunshine)]/60 text-sm"
               autoFocus
             />
           </div>

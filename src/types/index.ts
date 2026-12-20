@@ -340,6 +340,7 @@ export interface GirviRecord {
   customerId: string;
   branchId: string;
   items: GirviItem[];
+  images?: ProductImage[];
   totalValuation: number;
   principalAmount: number;
   depositDate: Date;

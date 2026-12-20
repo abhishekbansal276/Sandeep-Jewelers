@@ -1475,8 +1475,8 @@ export default function RepairPage() {
                     className={cn(
                       'px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors flex items-center gap-1',
                       selectedRepair.status === s.value
-                        ? 'bg-[var(--color-antique-gold)] text-white border-[var(--color-antique-gold)]'
-                        : 'bg-white text-[var(--color-charcoal)] border-[var(--color-border)] hover:bg-[var(--color-ivory)]'
+                        ? 'bg-[var(--color-sunshine)] text-[var(--color-graphite-deep)] border-[#EAB308] font-semibold'
+                        : 'bg-white text-[var(--color-charcoal)] border-[var(--color-border)] hover:bg-[var(--color-cloud)]'
                     )}
                   >
                     {selectedRepair.status === s.value && <CheckCircle className="w-3.5 h-3.5" />}

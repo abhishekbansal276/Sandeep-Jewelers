@@ -97,154 +97,166 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[var(--color-ivory)] flex items-center justify-center p-4 relative overflow-hidden">
-      {/* Background decorative elements */}
+    <div className="min-h-screen bg-[var(--color-cloud)] flex items-center justify-center p-4 relative overflow-hidden">
+      {/* Ambient Deep Graphite & Sunshine Yellow backdrop */}
       <div className="absolute inset-0 pointer-events-none">
-        <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-[var(--color-antique-gold)]/5 rounded-full blur-3xl animate-pulse-soft" />
+        <div className="absolute -top-24 -left-24 w-[440px] h-[440px] bg-[#FFD426]/20 rounded-full blur-3xl animate-pulse-soft" />
         <div
-          className="absolute bottom-1/4 right-1/4 w-72 h-72 bg-[var(--color-gold-accent)]/5 rounded-full blur-3xl animate-pulse-soft"
+          className="absolute -bottom-24 -right-24 w-[400px] h-[400px] bg-[#131720]/10 rounded-full blur-3xl animate-pulse-soft"
           style={{ animationDelay: '1s' }}
         />
       </div>
 
       <div className="w-full max-w-md relative z-10 animate-fade-in">
         {/* Logo */}
-        <div className="text-center mb-10">
-          <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-[var(--color-antique-gold)] to-[var(--color-gold-accent)] flex items-center justify-center mx-auto mb-6 shadow-[var(--shadow-strong)] relative overflow-hidden">
-            <div className="absolute inset-0 bg-gradient-to-tr from-transparent via-white/20 to-transparent" />
-            <Building2 className="w-10 h-10 text-white relative z-10" />
-            <Sparkles className="absolute top-2 right-2 w-5 h-5 text-white/80 animate-bounce-subtle" />
+        <div className="text-center mb-8">
+          <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-[#131720] to-[#1E2534] border border-[#2E3648] flex items-center justify-center mx-auto mb-5 shadow-[var(--shadow-strong)] relative overflow-hidden">
+            <div className="absolute inset-0 bg-gradient-to-tr from-transparent via-[#FFD426]/12 to-transparent" />
+            <Building2 className="w-9 h-9 text-[#FFD426] relative z-10" />
+            <Sparkles className="absolute top-2.5 right-2.5 w-4 h-4 text-[#FFD426] animate-bounce-subtle" />
           </div>
-          <h1 className="text-3xl font-heading font-semibold text-[var(--color-charcoal)]">Sandeep Jewellers</h1>
-          <p className="text-[var(--color-charcoal-light)] mt-2">ERP Management System</p>
+          <h1 className="text-3xl font-heading font-semibold text-[#131720]">
+            Sandeep Jewellers
+          </h1>
+          <p className="text-xs uppercase tracking-[0.18em] font-semibold text-[var(--color-charcoal-light)] mt-2">
+            Store Operations &amp; Billing Suite
+          </p>
         </div>
 
         {/* Login Card */}
-        <div className="bg-white rounded-lg border border-[var(--color-border)] shadow-[var(--shadow-strong)] p-8">
-          <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
-            <div className="space-y-1.5">
-              <label htmlFor="email" className="block text-sm font-medium text-[var(--color-charcoal)] mb-1">
-                Email Address
-              </label>
-              <div className="relative">
-                <Mail className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-[var(--color-charcoal-light)]" />
-                <input
-                  {...register('email')}
-                  type="email"
-                  id="email"
-                  className={cx(
-                    'w-full px-3 py-2 rounded-md border border-[var(--color-border)] bg-white text-[var(--color-charcoal)] placeholder-[var(--color-placeholder)] transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-[var(--color-antique-gold)] focus:border-transparent disabled:bg-[var(--color-warm-gray)] disabled:cursor-not-allowed',
-                    'pl-12',
-                    errors.email && 'border-[var(--color-error)] focus:ring-[var(--color-error)]'
-                  )}
-                  placeholder="Enter your email"
-                  autoComplete="email"
-                  disabled={isLoading}
-                />
+        <div className="bg-white rounded-2xl border border-[var(--color-border)] shadow-[var(--shadow-strong)] overflow-hidden">
+          <div className="h-1.5 w-full bg-gradient-to-r from-[#131720] via-[#FFD426] to-[#131720]" />
+          <div className="p-7 sm:p-8">
+            <form onSubmit={handleSubmit(onSubmit)} className="space-y-5">
+              <div className="space-y-1.5">
+                <label htmlFor="email" className="block text-sm font-semibold text-[var(--color-graphite)] mb-1">
+                  Email Address
+                </label>
+                <div className="relative">
+                  <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 w-5 h-5 text-[var(--color-charcoal-light)]" />
+                  <input
+                    {...register('email')}
+                    type="email"
+                    id="email"
+                    className={cx(
+                      'w-full px-3.5 py-2.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-cloud)]/50 text-[var(--color-graphite)] placeholder-[var(--color-placeholder)] transition-all duration-200 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[var(--color-sunshine)]/60 focus:border-[#D9A300] disabled:bg-[var(--color-cloud-mist)] disabled:cursor-not-allowed',
+                      'pl-11',
+                      errors.email && 'border-[var(--color-error)] focus:ring-[var(--color-error)]'
+                    )}
+                    placeholder="Enter your email"
+                    autoComplete="email"
+                    disabled={isLoading}
+                  />
+                </div>
+                {errors.email && (
+                  <p className="mt-1.5 text-sm text-[var(--color-error)] flex items-center gap-1">
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    {errors.email.message}
+                  </p>
+                )}
               </div>
-              {errors.email && (
-                <p className="mt-1.5 text-sm text-[var(--color-error)] flex items-center gap-1">
-                  <AlertTriangle className="w-3.5 h-3.5" />
-                  {errors.email.message}
-                </p>
-              )}
-            </div>
 
-            <div className="space-y-1.5">
-              <label htmlFor="password" className="block text-sm font-medium text-[var(--color-charcoal)] mb-1">
-                Password
-              </label>
-              <div className="relative">
-                <Lock className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-[var(--color-charcoal-light)]" />
-                <input
-                  {...register('password')}
-                  type={showPassword ? 'text' : 'password'}
-                  id="password"
-                  className={cx(
-                    'w-full px-3 py-2 rounded-md border border-[var(--color-border)] bg-white text-[var(--color-charcoal)] placeholder-[var(--color-placeholder)] transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-[var(--color-antique-gold)] focus:border-transparent disabled:bg-[var(--color-warm-gray)] disabled:cursor-not-allowed',
-                    'pl-12 pr-12',
-                    errors.password && 'border-[var(--color-error)] focus:ring-[var(--color-error)]'
-                  )}
-                  placeholder="••••••••"
-                  autoComplete="current-password"
-                  disabled={isLoading}
-                />
+              <div className="space-y-1.5">
+                <label htmlFor="password" className="block text-sm font-semibold text-[var(--color-graphite)] mb-1">
+                  Password
+                </label>
+                <div className="relative">
+                  <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-5 h-5 text-[var(--color-charcoal-light)]" />
+                  <input
+                    {...register('password')}
+                    type={showPassword ? 'text' : 'password'}
+                    id="password"
+                    className={cx(
+                      'w-full px-3.5 py-2.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-cloud)]/50 text-[var(--color-graphite)] placeholder-[var(--color-placeholder)] transition-all duration-200 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[var(--color-sunshine)]/60 focus:border-[#D9A300] disabled:bg-[var(--color-cloud-mist)] disabled:cursor-not-allowed',
+                      'pl-11 pr-11',
+                      errors.password && 'border-[var(--color-error)] focus:ring-[var(--color-error)]'
+                    )}
+                    placeholder="••••••••"
+                    autoComplete="current-password"
+                    disabled={isLoading}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
+                    className="absolute right-3.5 top-1/2 -translate-y-1/2 text-[var(--color-charcoal-light)] hover:text-[var(--color-graphite)] transition-colors"
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                  </button>
+                </div>
+                {errors.password && (
+                  <p className="mt-1.5 text-sm text-[var(--color-error)] flex items-center gap-1">
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    {errors.password.message}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end">
                 <button
                   type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-4 top-1/2 -translate-y-1/2 text-[var(--color-charcoal-light)] hover:text-[var(--color-primary)] transition-colors"
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  onClick={handleForgotPassword}
+                  disabled={isResetting || isLoading}
+                  className="text-sm text-[var(--color-sunshine-ink)] hover:text-[var(--color-graphite)] hover:underline font-semibold disabled:opacity-50"
                 >
-                  {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                  {isResetting ? 'Sending reset link...' : 'Forgot password?'}
                 </button>
               </div>
-              {errors.password && (
-                <p className="mt-1.5 text-sm text-[var(--color-error)] flex items-center gap-1">
-                  <AlertTriangle className="w-3.5 h-3.5" />
-                  {errors.password.message}
-                </p>
-              )}
-            </div>
 
-            <div className="flex items-center justify-end">
               <button
-                type="button"
-                onClick={handleForgotPassword}
-                disabled={isResetting || isLoading}
-                className="text-sm text-[var(--color-antique-gold)] hover:underline font-medium disabled:opacity-50"
+                type="submit"
+                disabled={isLoading}
+                className={cx(
+                  'btn-primary w-full py-3 rounded-xl text-sm font-semibold',
+                  isLoading && 'opacity-75'
+                )}
               >
-                {isResetting ? 'Sending reset link...' : 'Forgot password?'}
+                {isLoading ? (
+                  <>
+                    <Loader2 className="w-5 h-5 animate-spin mr-1" />
+                    Signing in...
+                  </>
+                ) : (
+                  <>
+                    <Shield className="w-5 h-5 mr-1" />
+                    Sign In
+                  </>
+                )}
               </button>
+            </form>
+
+            <div className="mt-6 pt-5 border-t border-[var(--color-border-light)] text-center text-xs text-[var(--color-charcoal-light)]">
+              Sign-in only. Contact the administrator for account access.
             </div>
-
-            <button
-              type="submit"
-              disabled={isLoading}
-              className={cx(
-                'inline-flex items-center justify-center gap-2 px-4 py-2 rounded-md font-medium transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed bg-[var(--color-antique-gold)] text-white hover:bg-[var(--color-gold-accent)] focus-visible:ring-[var(--color-antique-gold)]',
-                'w-full py-3',
-                isLoading && 'opacity-75'
-              )}
-            >
-              {isLoading ? (
-                <>
-                  <Loader2 className="w-5 h-5 animate-spin mr-2" />
-                  Signing in...
-                </>
-              ) : (
-                <>
-                  <Shield className="w-5 h-5 mr-2" />
-                  Sign In
-                </>
-              )}
-            </button>
-          </form>
-
-          <div className="mt-6 pt-5 border-t border-[var(--color-border)] text-center text-xs text-[var(--color-charcoal-light)]">
-            Sign-in only. Contact the administrator for account access.
           </div>
         </div>
 
         {/* Features */}
-        <div className="mt-8 grid grid-cols-1 sm:grid-cols-3 gap-3 text-center">
-          <div className="bg-white rounded-lg border border-[var(--color-border)] shadow-[var(--shadow-soft)] p-4">
-            <Shield className="w-6 h-6 text-[var(--color-antique-gold)] mx-auto mb-2" />
-            <p className="text-sm font-medium text-[var(--color-charcoal)]">Secure</p>
+        <div className="mt-6 grid grid-cols-1 sm:grid-cols-3 gap-3 text-center">
+          <div className="bg-white rounded-2xl border border-[var(--color-border)] shadow-[var(--shadow-soft)] p-3.5 hover:border-[#C9D2E3] transition-colors">
+            <div className="w-9 h-9 rounded-xl bg-[#131720] flex items-center justify-center mx-auto mb-2 shadow-2xs">
+              <Shield className="w-4 h-4 text-[#FFD426]" />
+            </div>
+            <p className="text-sm font-semibold text-[var(--color-graphite)]">Secure</p>
             <p className="text-xs text-[var(--color-charcoal-light)]">Protected sign-in</p>
           </div>
-          <div className="bg-white rounded-lg border border-[var(--color-border)] shadow-[var(--shadow-soft)] p-4">
-            <Building2 className="w-6 h-6 text-[var(--color-antique-gold)] mx-auto mb-2" />
-            <p className="text-sm font-medium text-[var(--color-charcoal)]">Multi-Branch</p>
+          <div className="bg-white rounded-2xl border border-[var(--color-border)] shadow-[var(--shadow-soft)] p-3.5 hover:border-[#C9D2E3] transition-colors">
+            <div className="w-9 h-9 rounded-xl bg-[#131720] flex items-center justify-center mx-auto mb-2 shadow-2xs">
+              <Building2 className="w-4 h-4 text-[#FFD426]" />
+            </div>
+            <p className="text-sm font-semibold text-[var(--color-graphite)]">Multi-Branch</p>
             <p className="text-xs text-[var(--color-charcoal-light)]">Live data sync</p>
           </div>
-          <div className="bg-white rounded-lg border border-[var(--color-border)] shadow-[var(--shadow-soft)] p-4">
-            <Sparkles className="w-6 h-6 text-[var(--color-antique-gold)] mx-auto mb-2" />
-            <p className="text-sm font-medium text-[var(--color-charcoal)]">Complete ERP</p>
+          <div className="bg-white rounded-2xl border border-[var(--color-border)] shadow-[var(--shadow-soft)] p-3.5 hover:border-[#C9D2E3] transition-colors">
+            <div className="w-9 h-9 rounded-xl bg-[#131720] flex items-center justify-center mx-auto mb-2 shadow-2xs">
+              <Sparkles className="w-4 h-4 text-[#FFD426]" />
+            </div>
+            <p className="text-sm font-semibold text-[var(--color-graphite)]">Complete ERP</p>
             <p className="text-xs text-[var(--color-charcoal-light)]">Store operations</p>
           </div>
         </div>
 
-        <p className="text-center text-xs text-[var(--color-charcoal-light)] mt-8">
+        <p className="text-center text-xs text-[var(--color-charcoal-light)] mt-6">
           Sandeep Jewellers ERP v1.0
         </p>
       </div>

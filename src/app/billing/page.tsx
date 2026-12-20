@@ -2756,13 +2756,13 @@ export default function BillingPage() {
             {activeBillingTab === 'create' && (
               <div className="flex flex-wrap items-center gap-2">
                 {!editingBill && (
-                  <div className="inline-flex flex-wrap items-center gap-2 bg-white p-1.5 rounded-lg border border-[var(--color-border)]">
+                  <div className="inline-flex flex-wrap items-center gap-1 bg-white p-1 rounded-xl border border-[var(--color-border)] shadow-2xs">
                     <label
                       className={cn(
-                        'flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium cursor-pointer transition-colors',
+                        'flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-sm font-semibold cursor-pointer transition-all',
                         billType === 'gst_invoice'
-                          ? 'bg-[var(--color-champagne)] text-[var(--color-antique-gold)]'
-                          : 'text-[var(--color-charcoal-light)]'
+                          ? 'bg-[var(--color-sunshine)] text-[var(--color-graphite-deep)] shadow-2xs'
+                          : 'text-[var(--color-charcoal-light)] hover:text-[var(--color-graphite)]'
                       )}
                     >
                       <input
@@ -2776,10 +2776,10 @@ export default function BillingPage() {
                     </label>
                     <label
                       className={cn(
-                        'flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium cursor-pointer transition-colors',
+                        'flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-sm font-semibold cursor-pointer transition-all',
                         billType === 'rough_estimate'
-                          ? 'bg-[var(--color-champagne)] text-[var(--color-antique-gold)]'
-                          : 'text-[var(--color-charcoal-light)]'
+                          ? 'bg-[var(--color-sunshine)] text-[var(--color-graphite-deep)] shadow-2xs'
+                          : 'text-[var(--color-charcoal-light)] hover:text-[var(--color-graphite)]'
                       )}
                     >
                       <input

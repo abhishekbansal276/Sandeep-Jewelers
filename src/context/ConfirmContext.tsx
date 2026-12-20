@@ -57,26 +57,26 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
       {children}
       {options && (
         <div
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50 p-3 sm:p-4 animate-fade-in"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-[#0F141E]/60 backdrop-blur-sm p-3 sm:p-4 animate-fade-in"
           onClick={() => closeWith(false)}
           role="dialog"
           aria-modal="true"
           aria-labelledby="confirm-dialog-title"
         >
           <div
-            className="bg-white rounded-xl shadow-[var(--shadow-strong)] border border-[var(--color-border)] max-w-md w-full max-h-[90vh] flex flex-col overflow-hidden animate-scale-in"
+            className="bg-white rounded-2xl shadow-[var(--shadow-xl)] border border-[var(--color-border)] max-w-md w-full max-h-[90vh] flex flex-col overflow-hidden animate-scale-in"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-5 py-4 border-b border-[var(--color-border-light)] flex items-center justify-between gap-3">
+            <div className="px-5 py-4 border-b border-[var(--color-border-light)] bg-[#FAFBFD] flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 <div
                   className={cn(
-                    'w-9 h-9 rounded-full flex items-center justify-center shrink-0',
+                    'w-10 h-10 rounded-xl flex items-center justify-center shrink-0',
                     variant === 'danger'
-                      ? 'bg-[var(--color-error-light)] text-[var(--color-error)]'
+                      ? 'bg-[var(--color-error-light)] text-[var(--color-error)] border border-[#FECDD3]'
                       : variant === 'warning'
-                      ? 'bg-[var(--color-warning-light)] text-[var(--color-warning)]'
-                      : 'bg-[var(--color-champagne)] text-[var(--color-antique-gold)]'
+                      ? 'bg-[var(--color-warning-light)] text-[var(--color-warning)] border border-[#FDE68A]'
+                      : 'bg-[var(--color-graphite-deep)] text-[var(--color-sunshine)]'
                   )}
                 >
                   {variant === 'primary' ? (
@@ -108,7 +108,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
               </p>
             </div>
 
-            <div className="px-5 py-3.5 border-t border-[var(--color-border-light)] bg-[var(--color-ivory)]/70 flex flex-wrap justify-end gap-2.5">
+            <div className="px-5 py-3.5 border-t border-[var(--color-border-light)] bg-[#FAFBFD] flex flex-wrap justify-end gap-2.5">
               <button
                 type="button"
                 onClick={() => closeWith(false)}
