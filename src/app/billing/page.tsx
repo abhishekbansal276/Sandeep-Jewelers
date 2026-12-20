@@ -948,11 +948,16 @@ export default function BillingPage() {
   const billTotalRounded = Math.round(totals.totalAmount);
   const rawPaidRounded = Math.round(totals.rawPaidTotal);
   const extraPaidTowardsUdhari =
-    puraniUdhari.total > 0
+    !isGstBill && puraniUdhari.total > 0
       ? Math.min(puraniUdhari.total, Math.max(0, rawPaidRounded - billTotalRounded))
       : 0;
-  const updatedPuraniUdhari = Math.max(0, puraniUdhari.total - extraPaidTowardsUdhari);
-  const paymentOverLimit = Math.max(0, rawPaidRounded - (billTotalRounded + puraniUdhari.total));
+  const updatedPuraniUdhari = !isGstBill
+    ? Math.max(0, puraniUdhari.total - extraPaidTowardsUdhari)
+    : 0;
+  const paymentOverLimit = Math.max(
+    0,
+    rawPaidRounded - (billTotalRounded + (!isGstBill ? puraniUdhari.total : 0))
+  );
 
   const puraniUdhariDisplayRows = useMemo(() => {
     let leftToApply = extraPaidTowardsUdhari;
@@ -1178,13 +1183,18 @@ export default function BillingPage() {
     const previewTotals = calculateBillTotals();
     const previewTotalRounded = Math.round(previewTotals.totalAmount);
     const previewRawPaidRounded = Math.round(previewTotals.rawPaidTotal);
+    const effectivePreviewType = editingBill ? 'rough_estimate' : data.billType;
+    const allowPuraniUdhariOnBill = effectivePreviewType === 'rough_estimate';
     const previewOverLimit = Math.max(
       0,
-      previewRawPaidRounded - (previewTotalRounded + puraniUdhari.total)
+      previewRawPaidRounded -
+        (previewTotalRounded + (allowPuraniUdhariOnBill ? puraniUdhari.total : 0))
     );
     if (previewOverLimit > 0) {
       toast.error(
-        `Payment exceeds Current Bill + Purani Udhari by ${formatCurrency(previewOverLimit)}. Please adjust payment amount.`
+        allowPuraniUdhariOnBill && puraniUdhari.total > 0
+          ? `Payment exceeds Current Bill + Purani Udhari by ${formatCurrency(previewOverLimit)}. Please adjust payment amount.`
+          : `Payment exceeds Current Bill total by ${formatCurrency(previewOverLimit)}. Please adjust payment amount.`
       );
       return;
     }
@@ -1300,13 +1310,15 @@ export default function BillingPage() {
       const rawPaidFinalRounded = Math.round(rawPaidFinal);
       const paidForBill = Math.min(billTotalFinalRounded, rawPaidFinalRounded);
       const balanceDue = Math.max(0, billTotalFinalRounded - paidForBill);
+      const isRoughFinal = effectiveBillType === 'rough_estimate';
       const extraPaidForUdhari =
-        puraniUdhari.total > 0
+        isRoughFinal && puraniUdhari.total > 0
           ? Math.min(puraniUdhari.total, Math.max(0, rawPaidFinalRounded - billTotalFinalRounded))
           : 0;
-      const remainingPuraniAfterExtra = Math.max(0, puraniUdhari.total - extraPaidForUdhari);
-      const prevUdhariSnapshot =
-        effectiveBillType === 'rough_estimate' ? remainingPuraniAfterExtra : 0;
+      const remainingPuraniAfterExtra = isRoughFinal
+        ? Math.max(0, puraniUdhari.total - extraPaidForUdhari)
+        : 0;
+      const prevUdhariSnapshot = isRoughFinal ? remainingPuraniAfterExtra : 0;
 
       const uploadResult = await uploadBillPdfToArchive(
         buildCurrentBillPdfPayload(billNumber, true, chosenTemplate),
@@ -2165,7 +2177,7 @@ export default function BillingPage() {
       items: savedItems,
       payments: [
         ...(saved.paidAmount > 0 ? [{ method: 'PAID', amount: saved.paidAmount }] : []),
-        ...((saved.puraniUdhariPaid || 0) > 0
+        ...(saved.type === 'rough_estimate' && (saved.puraniUdhariPaid || 0) > 0
           ? [{ method: 'PURANI UDHARI PAID', amount: saved.puraniUdhariPaid || 0 }]
           : []),
       ],
@@ -2181,8 +2193,8 @@ export default function BillingPage() {
       totalAmount: saved.totalAmount,
       paidAmount: saved.paidAmount,
       balanceDue: saved.balanceDue,
-      previousUdhari: saved.previousUdhari,
-      puraniUdhariPaid: saved.puraniUdhariPaid,
+      previousUdhari: saved.type === 'rough_estimate' ? saved.previousUdhari : undefined,
+      puraniUdhariPaid: saved.type === 'rough_estimate' ? saved.puraniUdhariPaid : undefined,
       notes: saved.notes,
       terms: (saved.terms || shopTerms || '').trim() || undefined,
       invoiceFooter: (saved.invoiceFooter || shopFooter || '').trim() || undefined,
@@ -2516,7 +2528,7 @@ export default function BillingPage() {
       paidAmount: totals.paidAmount,
       balanceDue: totals.balanceDue,
       previousUdhari: !isGstBill && updatedPuraniUdhari > 0 ? updatedPuraniUdhari : undefined,
-      puraniUdhariPaid: extraPaidTowardsUdhari > 0 ? extraPaidTowardsUdhari : undefined,
+      puraniUdhariPaid: !isGstBill && extraPaidTowardsUdhari > 0 ? extraPaidTowardsUdhari : undefined,
       udhariSummary: udhariSummaryText,
       notes: billNotesVal,
       terms: shopTerms || undefined,
@@ -3145,7 +3157,7 @@ export default function BillingPage() {
                 </div>
               )}
             </div>
-            {puraniUdhari.total > 0 && (
+            {!isGstBill && puraniUdhari.total > 0 && (
               <div className="mt-4 rounded-lg bg-amber-50/90 border border-amber-200 overflow-hidden">
                 <div className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-amber-200/80">
                   <div className="space-y-0.5">
@@ -4425,7 +4437,7 @@ export default function BillingPage() {
                   {formatCurrency(Math.max(0, totals.balanceDue))}
                 </span>
               </div>
-              {puraniUdhari.total > 0 && (
+              {!isGstBill && puraniUdhari.total > 0 && (
                 <div className="pt-2 border-t border-amber-200 space-y-1 text-sm">
                   <div className="flex justify-between text-amber-900">
                     <span>Purani Udhari (Previous Balance)</span>
@@ -4454,7 +4466,9 @@ export default function BillingPage() {
               {paymentOverLimit > 0 && (
                 <div className="p-2.5 rounded bg-red-50 border border-red-200 text-xs text-red-700 flex items-center gap-1.5">
                   <AlertCircle className="w-4 h-4 shrink-0" />
-                  Payment exceeds Current Bill + Purani Udhari by {formatCurrency(paymentOverLimit)}. Please adjust before finalizing.
+                  {!isGstBill && puraniUdhari.total > 0
+                    ? `Payment exceeds Current Bill + Purani Udhari by ${formatCurrency(paymentOverLimit)}. Please adjust before finalizing.`
+                    : `Payment exceeds Current Bill total by ${formatCurrency(paymentOverLimit)}. Please adjust before finalizing.`}
                 </div>
               )}
               {totals.balanceDue > 0 && (
@@ -4764,10 +4778,9 @@ export default function BillingPage() {
                   )}
                 </div>
               )}
-              {((viewingBill.puraniUdhariPaid || 0) > 0 ||
-                (viewingBill.type === 'rough_estimate' &&
-                  viewingBill.previousUdhari &&
-                  viewingBill.previousUdhari > 0)) && (
+              {viewingBill.type === 'rough_estimate' &&
+                ((viewingBill.puraniUdhariPaid || 0) > 0 ||
+                  (viewingBill.previousUdhari && viewingBill.previousUdhari > 0)) && (
                 <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs">
                   {(viewingBill.puraniUdhariPaid || 0) > 0 && (
                     <span className="font-medium text-[var(--color-success)]">
@@ -5045,12 +5058,15 @@ export default function BillingPage() {
         const confirmTotals = calculateBillTotals();
         const confirmTotalRounded = Math.round(confirmTotals.totalAmount);
         const confirmRawPaidRounded = Math.round(confirmTotals.rawPaidTotal);
+        const isRoughEdit = Boolean(editingBill);
+        const isRoughConfirm = isRoughEdit || pendingFinalizeData.billType === 'rough_estimate';
         const confirmExtraUdhari =
-          puraniUdhari.total > 0
+          isRoughConfirm && puraniUdhari.total > 0
             ? Math.min(puraniUdhari.total, Math.max(0, confirmRawPaidRounded - confirmTotalRounded))
             : 0;
-        const confirmUpdatedPurani = Math.max(0, puraniUdhari.total - confirmExtraUdhari);
-        const isRoughEdit = Boolean(editingBill);
+        const confirmUpdatedPurani = isRoughConfirm
+          ? Math.max(0, puraniUdhari.total - confirmExtraUdhari)
+          : 0;
 
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3 sm:p-4">

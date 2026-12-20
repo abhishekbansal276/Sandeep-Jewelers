@@ -712,7 +712,7 @@ async function createBillPDFDocument(bill: BillPdfPayload): Promise<{ doc: JsPDF
     `Paid: ${pdfCurrency(bill.paidAmount)}`,
     `Balance Due: ${pdfCurrency(bill.balanceDue)}`,
   ];
-  if ((bill.puraniUdhariPaid || 0) > 0) {
+  if (!isGst && (bill.puraniUdhariPaid || 0) > 0) {
     paymentStripParts.push(`Extra Purani Udhari Paid: ${pdfCurrency(bill.puraniUdhariPaid || 0)}`);
   }
   if (!isGst && bill.previousUdhari && bill.previousUdhari > 0) {
